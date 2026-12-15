@@ -9,8 +9,7 @@ export const APP_VERSION = '2.5.9';
 // 1. ATTENDANCE DATA
 export const GOOGLE_SHEET_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQ2T6skNnpDlaFl8n93i0eO7zlF0bK-sdndW1-AIRRpWf-YJkYzXjiC8B1e5hFdZ2KqMsNTKN9NCmPG/pub?gid=0&single=true&output=csv';
 
-// 2. USER REGISTRY
-export const GOOGLE_SHEET_USERS_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQ2T6skNnpDlaFl8n93i0eO7zlF0bK-sdndW1-AIRRpWf-YJkYzXjiC8B1e5hFdZ2KqMsNTKN9NCmPG/pub?gid=1468151139&single=true&output=csv';
+// 2. USER REGISTRY (Handled strictly on the server via /api/auth/* — never exposed to browser)
 
 // 3. IMAGE REGISTRY
 export const GOOGLE_SHEET_PHOTOS_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQ2T6skNnpDlaFl8n93i0eO7zlF0bK-sdndW1-AIRRpWf-YJkYzXjiC8B1e5hFdZ2KqMsNTKN9NCmPG/pub?gid=14172760&single=true&output=csv';

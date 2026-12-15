@@ -1,18 +1,26 @@
 import { ExecutiveDashboard } from './ExecutiveDashboard';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { 
     Users, MapPin, Filter, Search, 
     Download, X, ArrowUpDown, ArrowUp,
     Activity as ActivityIcon, UserCheck,
     ChevronDown, ChevronUp, ArrowLeft,
-    TrendingUp, TrendingDown, Target, Package, CheckCircle, AlertTriangle, Lightbulb, Calendar, Map as MapIcon, Heart, Star, LayoutDashboard, Database
+    TrendingUp, TrendingDown, Target, Package, CheckCircle, AlertTriangle, Lightbulb, Calendar, Map as MapIcon, Heart, Star, LayoutDashboard, Database, RefreshCw, Clock, Image as ImageIcon
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { BENEFICIARY_DATA_URL, ASSET_DISTRIBUTION_URL, MASTER_TARGETS_URL, CONTRIBUTION_DATA_URL, BASELINE_DATA_URL, MATERIAL_CONTRIBUTION_URL, getProxyUrl, GOOGLE_APPS_SCRIPT_URL, ACQUITTANCE_SCRIPT_URL } from '../config';
+import { BENEFICIARY_DATA_URL, MASTER_TARGETS_URL, CONTRIBUTION_DATA_URL, BASELINE_DATA_URL, MATERIAL_CONTRIBUTION_URL, getProxyUrl, ACQUITTANCE_SCRIPT_URL } from '../config';
 import { useAuth } from '../hooks/useAuth';
+import {
+    fetchOdkMaterialDistributions,
+    normalizeActivityName as normalizeSharedActivityName,
+    normalizeBeneficiaryId,
+    makeBenActivityKey as makeSharedBenActivityKey,
+    formatClusterLabel,
+    type OdkMaterialDistributionRecord
+} from '../utils/materialDistribution';
 
 function cn(...inputs: ClassValue[]) {
     return twMerge(clsx(inputs));
@@ -35,6 +43,7 @@ interface Asset {
     unit: string;
     date: string;
     distributor: string;
+    activity?: string;
     photo?: string;
     parentKey?: string;
     rowKey?: string;
@@ -165,7 +174,7 @@ const BeneficiaryExpandedDetails: React.FC<{ b: Beneficiary, setPreviewImage: (u
         const newAssets = [...localAssets];
         newAssets[assetIndex] = { ...asset, acquittanceReceived: newValue };
         setLocalAssets(newAssets);
-        setUpdatingAsset(`${b.beneficiaryId}-${assetIndex}`);
+        setUpdatingAsset(`${b.beneficiaryId}-${b.activity}-${assetIndex}`);
         
         if (asset.rowKey) {
             setPendingAcquittance(asset.rowKey, newValue ? 'Yes' : 'No');
@@ -257,74 +266,127 @@ const BeneficiaryExpandedDetails: React.FC<{ b: Beneficiary, setPreviewImage: (u
 
             {/* Material Distribution */}
             <div className="bg-white dark:bg-gray-800 rounded-xl overflow-hidden border border-gray-100 dark:border-gray-700">
-                <div className="w-full flex items-center justify-between p-4 bg-gray-50/50 dark:bg-gray-900/50">
-                    <h4 className="text-[10px] font-black uppercase text-indigo-500 tracking-widest">Material Distribution</h4>
-                </div>
-                <div className="p-4 border-t border-gray-100 dark:border-gray-700">
-                    {localAssets.length > 0 ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                                {localAssets.map((asset, idx) => (
-                                    <div key={idx} className="bg-white dark:bg-gray-800 p-3 rounded-xl border border-gray-100 dark:border-gray-700 shadow-sm flex flex-col gap-2">
-                                        <div className="flex justify-between items-start">
-                                            <span className="text-[11px] font-black text-gray-900 dark:text-white uppercase">{asset.label}</span>
-                                            <span className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 rounded text-[9px] font-black uppercase">
-                                                {asset.count} {asset.unit}
-                                            </span>
-                                        </div>
-                                        <div className="flex justify-between items-center">
-                                            <span className="text-[8px] font-bold text-gray-400 uppercase">{asset.date}</span>
-                                            <span className="text-[8px] font-bold text-indigo-400 uppercase">{asset.distributor}</span>
-                                        </div>
-                                        
-                                        {isProjectRole && (
-                                            <div className="mt-1 pt-2 border-t border-gray-100 dark:border-gray-700 flex items-center justify-between">
-                                                <span className="text-[9px] font-black uppercase text-gray-500">Acquittance Received</span>
-                                                <label className={cn("relative inline-flex items-center", updatingAsset === `${b.beneficiaryId}-${idx}` ? "opacity-50 cursor-not-allowed" : "cursor-pointer")}>
-                                                    <input 
-                                                        type="checkbox" 
-                                                        className="sr-only peer"
-                                                        checked={asset.acquittanceReceived || false}
-                                                        onChange={() => handleAcquittanceToggle(idx, asset.acquittanceReceived || false)}
-                                                        disabled={updatingAsset === `${b.beneficiaryId}-${idx}`}
-                                                    />
-                                                    <div className="w-7 h-4 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all dark:border-gray-600 peer-checked:bg-indigo-500"></div>
-                                                </label>
-                                            </div>
-                                        )}
-
-                                        {asset.photo && (
-                                            <div 
-                                                className="mt-2 rounded-lg overflow-hidden border border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 aspect-video relative group cursor-pointer"
-                                                onClick={() => {
-                                                    if (asset.photo?.startsWith('http')) {
-                                                        setPreviewImage(formatDriveUrl(asset.photo));
-                                                    } else if (asset.parentKey && asset.photo) {
-                                                        setPreviewImage(`/api/odk/image?submissionId=${encodeURIComponent(asset.parentKey!)}&filename=${encodeURIComponent(asset.photo!)}&cb=${Date.now()}`);
-                                                    }
-                                                }}
-                                            >
-                                                <img 
-                                                    src={asset.photo.startsWith('http') 
-                                                        ? formatDriveUrl(asset.photo) 
-                                                        : `/api/odk/image?submissionId=${encodeURIComponent(asset.parentKey!)}&filename=${encodeURIComponent(asset.photo!)}`}
-                                                    alt={asset.label}
-                                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                                                    onError={(e) => {
-                                                        (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1592424001806-6953dd469bd0?auto=format&fit=crop&q=80&w=400';
-                                                    }}
-                                                />
-                                            </div>
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
-                        ) : (
-                            <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest text-center py-4 bg-gray-50 dark:bg-gray-900/50 rounded-lg">
-                                No material distributed yet.
-                            </p>
-                        )}
+                <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-4 bg-gray-50/50 dark:bg-gray-900/50">
+                    <div>
+                        <h4 className="text-[11px] font-black uppercase text-indigo-600 dark:text-indigo-400 tracking-widest flex items-center gap-2">
+                            <Package className="w-3.5 h-3.5" />
+                            Material Distribution
+                        </h4>
+                        <p className="text-[10px] font-bold text-gray-500 dark:text-gray-400 mt-0.5">
+                            Beneficiary: <span className="text-gray-800 dark:text-gray-200">{b.beneficiaryName || 'N/A'}</span> ({b.beneficiaryId || 'N/A'}) • Activity: <span className="text-indigo-600 dark:text-indigo-400">{b.activity || 'N/A'}</span>
+                        </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2.5 py-0.5 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 rounded text-[9px] font-black uppercase">
+                            {localAssets.length} {localAssets.length === 1 ? 'Record' : 'Records'}
+                        </span>
+                        {localAssets.length > 0 && Array.from(
+                            localAssets.reduce((acc, a) => {
+                                const unit = (a.unit || 'Units').trim();
+                                acc.set(unit, (acc.get(unit) || 0) + (a.count || 0));
+                                return acc;
+                            }, new Map<string, number>()).entries()
+                        ).map(([unit, qty]) => (
+                            <span key={unit} className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-400 rounded text-[9px] font-black uppercase">
+                                {Number.isInteger(qty) ? qty.toLocaleString() : qty.toFixed(2)} {unit}
+                            </span>
+                        ))}
                     </div>
                 </div>
+                <div className="border-t border-gray-100 dark:border-gray-700">
+                    {localAssets.length > 0 ? (
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left border-collapse">
+                                <thead>
+                                    <tr className="bg-gray-50/70 dark:bg-gray-900/40 border-b border-gray-100 dark:border-gray-700 text-[9px] font-black uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                                        <th className="px-4 py-2.5">S.No</th>
+                                        <th className="px-4 py-2.5">Beneficiary ID</th>
+                                        <th className="px-4 py-2.5">Beneficiary Name</th>
+                                        <th className="px-4 py-2.5">Material Name</th>
+                                        <th className="px-4 py-2.5 text-right">Quantity</th>
+                                        <th className="px-4 py-2.5">Unit</th>
+                                        <th className="px-4 py-2.5">Distribution Date</th>
+                                        <th className="px-4 py-2.5">Distributor</th>
+                                        <th className="px-4 py-2.5 text-center">Photo</th>
+                                        {isProjectRole && <th className="px-4 py-2.5 text-center">Acquittance</th>}
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100 dark:divide-gray-700/70 text-xs">
+                                    {localAssets.map((asset, idx) => (
+                                        <tr key={asset.rowKey || `${asset.parentKey}-${asset.code}-${idx}`} className="hover:bg-gray-50/60 dark:hover:bg-gray-700/20 transition-colors">
+                                            <td className="px-4 py-2.5 font-bold text-gray-400">{idx + 1}</td>
+                                            <td className="px-4 py-2.5 font-mono text-[11px] font-bold text-gray-700 dark:text-gray-300 whitespace-nowrap">{b.beneficiaryId || 'N/A'}</td>
+                                            <td className="px-4 py-2.5 font-bold text-gray-800 dark:text-gray-200 whitespace-nowrap">{b.beneficiaryName || 'N/A'}</td>
+                                            <td className="px-4 py-2.5">
+                                                <div className="font-black text-gray-900 dark:text-white">{asset.label || asset.code || 'Unknown Material'}</div>
+                                                {(asset.materialId || asset.code) && (
+                                                    <div className="text-[10px] font-mono text-gray-400">
+                                                        {asset.materialId || asset.code}
+                                                    </div>
+                                                )}
+                                            </td>
+                                            <td className="px-4 py-2.5 text-right font-black text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                                                {Number.isInteger(asset.count) ? asset.count.toLocaleString() : asset.count.toFixed(2)}
+                                            </td>
+                                            <td className="px-4 py-2.5 whitespace-nowrap">
+                                                <span className="px-2 py-0.5 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded text-[10px] font-bold">
+                                                    {asset.unit || '-'}
+                                                </span>
+                                            </td>
+                                            <td className="px-4 py-2.5 text-[11px] font-semibold text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                                                {asset.date || '-'}
+                                            </td>
+                                            <td className="px-4 py-2.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
+                                                {asset.distributor || '-'}
+                                            </td>
+                                            <td className="px-4 py-2.5 text-center">
+                                                {asset.photo ? (
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            if (asset.photo?.startsWith('http')) {
+                                                                setPreviewImage(formatDriveUrl(asset.photo));
+                                                            } else if (asset.parentKey && asset.photo) {
+                                                                setPreviewImage(`/api/odk/image?submissionId=${encodeURIComponent(asset.parentKey!)}&filename=${encodeURIComponent(asset.photo!)}&cb=${Date.now()}`);
+                                                            }
+                                                        }}
+                                                        className="inline-flex items-center gap-1 px-2 py-1 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 rounded text-[10px] font-bold transition-colors"
+                                                    >
+                                                        <ImageIcon className="w-3 h-3" /> View
+                                                    </button>
+                                                ) : (
+                                                    <span className="text-[10px] text-gray-400">-</span>
+                                                )}
+                                            </td>
+                                            {isProjectRole && (
+                                                <td className="px-4 py-2.5 text-center" onClick={(e) => e.stopPropagation()}>
+                                                    <label className={cn("relative inline-flex items-center", updatingAsset === `${b.beneficiaryId}-${b.activity}-${idx}` ? "opacity-50 cursor-not-allowed" : "cursor-pointer")}>
+                                                        <input 
+                                                            type="checkbox" 
+                                                            className="sr-only peer"
+                                                            checked={asset.acquittanceReceived || false}
+                                                            onChange={() => handleAcquittanceToggle(idx, asset.acquittanceReceived || false)}
+                                                            disabled={updatingAsset === `${b.beneficiaryId}-${b.activity}-${idx}`}
+                                                        />
+                                                        <div className="w-7 h-4 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all dark:border-gray-600 peer-checked:bg-indigo-500"></div>
+                                                    </label>
+                                                </td>
+                                            )}
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    ) : (
+                        <div className="p-6 text-center bg-gray-50/70 dark:bg-gray-900/40">
+                            <p className="text-xs font-bold text-gray-500 dark:text-gray-400">
+                                No material distribution records found for this beneficiary.
+                            </p>
+                        </div>
+                    )}
+                </div>
+            </div>
 
             {/* Contribution Details */}
             {(b.contribution > 0 || totalTarget > 0) && (
@@ -390,6 +452,11 @@ const BeneficiaryExplorer: React.FC<BeneficiaryExplorerProps> = ({ onBack }) => 
     const [targets, setTargets] = useState<ActivityTarget[]>([]);
     const [unitContributionMap, setUnitContributionMap] = useState<Map<string, number>>(new Map());
     const [loading, setLoading] = useState(true);
+    const [refreshingMaterials, setRefreshingMaterials] = useState(false);
+    const [lastSynced, setLastSynced] = useState<string | null>(null);
+    const [odkError, setOdkError] = useState<string | null>(null);
+    const [unmatchedRecords, setUnmatchedRecords] = useState<OdkMaterialDistributionRecord[]>([]);
+    const [showUnmatched, setShowUnmatched] = useState(false);
     const [baselineSize, setBaselineSize] = useState(0);
     
     // Filters
@@ -436,7 +503,10 @@ const BeneficiaryExplorer: React.FC<BeneficiaryExplorerProps> = ({ onBack }) => 
         setExpandedRows(newExpanded);
     };
 
-    const parseCSV = (csv: string, sourceName: string): Beneficiary[] => {
+    const normalizeActivityName = normalizeSharedActivityName;
+    const makeBenActivityKey = makeSharedBenActivityKey;
+
+    const parseCSV = useCallback((csv: string, sourceName: string): Beneficiary[] => {
         const rows: string[][] = [];
         let currentRow: string[] = [];
         let currentVal = '';
@@ -480,14 +550,11 @@ const BeneficiaryExplorer: React.FC<BeneficiaryExplorerProps> = ({ onBack }) => 
         const normalizedHeaders = headers.map(normalize);
 
         const getVal = (row: string[], searchTerms: string[], allowFuzzy = false) => {
-            // 1. Try exact matches first
             for (const term of searchTerms) {
                 const searchNorm = normalize(term);
                 const idx = normalizedHeaders.indexOf(searchNorm);
                 if (idx !== -1) return (row[idx] || '').trim();
             }
-            
-            // 2. Try fuzzy matches only if explicitly allowed and no exact match found
             if (allowFuzzy) {
                 for (const term of searchTerms) {
                     const searchNorm = normalize(term);
@@ -499,264 +566,295 @@ const BeneficiaryExplorer: React.FC<BeneficiaryExplorerProps> = ({ onBack }) => 
         };
 
         const beneficiaryMap = new Map<string, Beneficiary>();
-        const pendingAcquittances = getPendingAcquittances();
 
         rows.slice(1).forEach(row => {
             if (row.length < 3) return;
 
-            const bId = (getVal(row, ['Beneficiary ID', 'Ben_Id', 'bnf_section_-adhaar_number_', 'bnf_section-adhaar_number', 'adhaar'])).trim();
+            const bId = normalizeBeneficiaryId(
+                getVal(row, ['Beneficiary ID', 'Ben_Id', 'bnf_section_-adhaar_number_', 'bnf_section-adhaar_number', 'adhaar'])
+            );
             const hhId = getVal(row, ['HH_Id', 'HH_ID', 'HHID', 'HH ID', 'Farmer ID', 'location-farmer_id', 'location-show_farmer_id', 'farmer_id']);
-            
             if (!bId) return;
 
-            const key = bId;
-            
-            const rowKey = getVal(row, ['KEY'], true);
-            let isAcquittance = ['yes', 'true', '1'].includes(getVal(row, ['Acquittance Received', 'Acquittance', 'acquittance', 'acquittance_received'], true).toLowerCase());
-            if (rowKey && pendingAcquittances[rowKey] !== undefined) {
-                isAcquittance = pendingAcquittances[rowKey] === 'Yes';
-            }
-            
-            const asset: Asset = {
-                code: getVal(row, ['this_material_code'], true),
-                materialId: getVal(row, ['Material_ID'], true),
-                label: getVal(row, ['this_material_label'], true),
-                count: parseFloat(getVal(row, ['materials_details-material_count'], true)) || 0,
-                unit: getVal(row, ['materials_details-material_unit'], true),
-                date: getVal(row, ['materials_details-distributed_date'], true),
-                distributor: getVal(row, ['materials_details-destributor_name'], true),
-                photo: getVal(row, ['Photo', 'this_material_photo', 'photo', 'image'], true),
-                parentKey: getVal(row, ['PARENT_KEY', 'instanceID', 'meta-instanceID', 'KEY'], true),
-                rowKey: rowKey,
-                acquittanceReceived: isAcquittance
-            };
+            const rawActivity = getVal(row, ['activity', 'activity_registration-activity', 'Activity']);
+            const normalizedActivity = normalizeActivityName(rawActivity);
+            // Key by (Beneficiary ID + Activity) so multi-activity beneficiaries stay separated per activity
+            const key = sourceName === 'Baseline List' ? bId : makeBenActivityKey(bId, normalizedActivity);
 
-            if (beneficiaryMap.has(key)) {
-                const existing = beneficiaryMap.get(key)!;
-                if (asset.label) {
-                    existing.assets.push(asset);
-                }
-            } else {
+            if (!beneficiaryMap.has(key)) {
                 beneficiaryMap.set(key, {
-                    hhId: hhId,
+                    hhId,
                     hhHeadName: getVal(row, ['location-farmer_name', 'location-show_farmer_name', 'HH Head Name', 'farmer_name']),
-                    activity: getVal(row, ['activity', 'activity_registration-activity', 'Activity']),
+                    activity: normalizedActivity || rawActivity,
                     beneficiaryName: getVal(row, ['Name', 'Beneficiary name', 'bnf_section_-bnf_name_', 'bnf_section-bnf_name', 'bnf_name']),
                     beneficiaryId: bId,
-                    age: parseInt(getVal(row, ['age', 'Age', 'bnf_section_-age_', 'bnf_section-age'])) || 0,
+                    age: parseInt(getVal(row, ['age', 'Age', 'bnf_section_-age_', 'bnf_section-age']), 10) || 0,
                     gender: getVal(row, ['gender', 'Gender', 'bnf_section_-gender_', 'bnf_section-gender']),
                     phoneNumber: getVal(row, ['phone number', 'Ben_phone', 'bnf_section_-phone_number_', 'bnf_section-phone_number']),
                     cluster: getVal(row, ['cluster', 'location-block', 'Cluster', 'CLUSTER']),
                     gp: getVal(row, ['GP', 'location-gp', 'gp']),
                     village: getVal(row, ['Village', 'location-village', 'village']),
-                    assets: asset.label ? [asset] : [],
+                    assets: [],
+                    contribution: 0,
+                    targetContribution: 0,
                     financialYear: getVal(row, ['financial_year', 'financial year', 'fy', 'year']),
                     registrationDate: getVal(row, ['Date of registration', 'activity_registration-date_reg', 'Date of Registration', 'Registration Date', 'date', 'Timestamp', 'timestamp', 'submission_time', 'time'])
                 });
             }
         });
 
-        console.log(`Parsed ${beneficiaryMap.size} unique beneficiaries from ${sourceName}`);
         return Array.from(beneficiaryMap.values());
-    };
+    }, [makeBenActivityKey, normalizeActivityName]);
+
+    const loadData = useCallback(async (forceRefreshMaterials = false) => {
+        if (forceRefreshMaterials) {
+            setRefreshingMaterials(true);
+        } else {
+            setLoading(true);
+        }
+        setOdkError(null);
+
+        try {
+            const safeFetch = (url: string) => fetch(getProxyUrl(url)).catch(err => {
+                console.warn('Fetch failed for ' + url, err);
+                return { ok: false, text: async () => '' } as any;
+            });
+
+            // Fetch Google Sheets Master Data & Live ODK Material Distributions in parallel
+            const odkPromise = fetchOdkMaterialDistributions(forceRefreshMaterials)
+                .then(res => ({ ok: true as const, res }))
+                .catch((err: any) => ({
+                    ok: false as const,
+                    error: err?.message || 'Unable to connect to ODK Central Material Distribution API.'
+                }));
+
+            const [masterRes, targetRes, contribRes, materialMapRes, baselineRes, odkResult] = await Promise.all([
+                safeFetch(`${BENEFICIARY_DATA_URL}&t=${Date.now()}`),
+                safeFetch(`${MASTER_TARGETS_URL}&t=${Date.now()}`),
+                safeFetch(`${CONTRIBUTION_DATA_URL}&t=${Date.now()}`),
+                safeFetch(`${MATERIAL_CONTRIBUTION_URL}&t=${Date.now()}`),
+                safeFetch(`${BASELINE_DATA_URL}&t=${Date.now()}`),
+                odkPromise
+            ]);
+
+            const masterText = await masterRes.text();
+            const targetText = targetRes.ok ? await targetRes.text() : '';
+            const contribText = contribRes.ok ? await contribRes.text() : '';
+            const materialMapText = materialMapRes.ok ? await materialMapRes.text() : '';
+            const baselineText = baselineRes.ok ? await baselineRes.text() : '';
+
+            const masterData = parseCSV(masterText, 'Master List');
+            const baselineData = parseCSV(baselineText, 'Baseline List');
+
+            const parseGenericCSV = (csv: string) => {
+                const lines = csv.split(/\r?\n/).filter(line => line.trim());
+                if (lines.length < 2) return [];
+                const headers = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g, ''));
+                return lines.slice(1).map(line => {
+                    const values: string[] = [];
+                    let cur = '';
+                    let inQuotes = false;
+                    for (let i = 0; i < line.length; i++) {
+                        if (line[i] === '"') inQuotes = !inQuotes;
+                        else if (line[i] === ',' && !inQuotes) { values.push(cur.trim()); cur = ''; }
+                        else cur += line[i];
+                    }
+                    values.push(cur.trim());
+                    return headers.reduce((obj, header, index) => {
+                        obj[header] = values[index] ? values[index].replace(/^"|"$/g, '') : '';
+                        return obj;
+                    }, {} as any);
+                });
+            };
+
+            const getContribActivityColumn = normalizeActivityName;
+
+            const rawTargets = parseGenericCSV(targetText);
+            const parsedTargets = rawTargets.map((r: any) => ({
+                cluster: r['Cluster'] || r['cluster'] || '',
+                activity: getContribActivityColumn(r['activity'] || r['Activity'] || ''),
+                target: parseFloat(r['Target'] || '0') || 0,
+                contributionTarget: parseFloat(r['Contribution Target'] || '0') || 0,
+                financialYear: r['Financial Year'] || r['Financial year'] || r['financial_year'] || r['FY'] || r['financial_year '] || '',
+                materialTarget: parseFloat(r['Material Target'] || r['material_target'] || '0') || 0
+            }));
+            setTargets(parsedTargets);
+            setBaselineSize(baselineData.length);
+
+            const rawContrib = parseGenericCSV(contribText);
+            const contribMap = new Map<string, Record<string, number>>();
+            rawContrib.forEach((row: any) => {
+                const id = row['HH_Id'] || row['HH_ID'] || row['HHID'] || row['HH ID'] || row['Farmer ID'] || row['FARMERID'];
+                const activity = getContribActivityColumn(row['Activity_name'] || row['Activity Name'] || '');
+                const amount = parseFloat((row['Total Amount Paid '] || row['Total Amount Paid'] || row['Contribution Amount'] || '0').toString().replace(/,/g, '')) || 0;
+                if (id && activity) {
+                    const hhid = id.toString().trim();
+                    if (!contribMap.has(hhid)) contribMap.set(hhid, {});
+                    const obj = contribMap.get(hhid);
+                    if (obj) {
+                        obj[activity] = (obj[activity] || 0) + amount;
+                    }
+                }
+            });
+
+            const rawMaterialMap = parseGenericCSV(materialMapText);
+            const assetContributionMap = new Map<string, number>();
+            rawMaterialMap.forEach((row: any) => {
+                const code = row['Asset Code'] || row['Asset_code'] || row['this_material_code'] || '';
+                const contrib = parseFloat(row['Contribution']?.toString().replace(/,/g, '') || '0') || 0;
+                if (code) {
+                    assetContributionMap.set(code.toString().trim().toLowerCase(), contrib);
+                }
+            });
+
+            // Build Beneficiary Master Map keyed by (Beneficiary ID + Normalized Activity)
+            const mergedMap = new Map<string, Beneficiary>();
+            const masterByBenId = new Map<string, Beneficiary[]>();
+
+            masterData.forEach(b => {
+                if (b.beneficiaryId) {
+                    const key = makeBenActivityKey(b.beneficiaryId, b.activity);
+                    const hhId = b.hhId;
+                    const cObj = hhId ? contribMap.get(hhId.toString().trim()) : undefined;
+                    let contrib = 0;
+                    if (cObj) {
+                        const colName = getContribActivityColumn(b.activity);
+                        if (colName && cObj[colName]) {
+                            contrib = cObj[colName];
+                        }
+                    }
+                    b.contribution = contrib;
+                    mergedMap.set(key, b);
+
+                    const normId = normalizeBeneficiaryId(b.beneficiaryId);
+                    const list = masterByBenId.get(normId) || [];
+                    list.push(b);
+                    masterByBenId.set(normId, list);
+                }
+            });
+
+            // Attach Live ODK Central Material Distribution records
+            const pendingAcquittances = getPendingAcquittances();
+            const unmatched: OdkMaterialDistributionRecord[] = [];
+            const seenUniqueAssetKeys = new Map<string, Set<string>>();
+
+            if (odkResult.ok) {
+                setLastSynced(odkResult.res.last_synced || new Date().toISOString());
+
+                odkResult.res.data.forEach((rec) => {
+                    const normBenId = normalizeBeneficiaryId(rec.beneficiary_id);
+                    if (!normBenId) {
+                        unmatched.push(rec);
+                        return;
+                    }
+
+                    const normAct = normalizeActivityName(rec.activity || '');
+                    const exactKey = makeBenActivityKey(normBenId, normAct);
+                    let targetBen = mergedMap.get(exactKey);
+
+                    // If ODK activity is empty and beneficiary has a single registered row, allow ID match
+                    if (!targetBen && !normAct) {
+                        const candidates = masterByBenId.get(normBenId);
+                        if (candidates && candidates.length === 1) {
+                            targetBen = candidates[0];
+                        }
+                    }
+
+                    if (!targetBen) {
+                        // Beneficiary ID not in Google Sheets Master List (or activity mismatch) — track separately without altering master data
+                        if (!masterByBenId.has(normBenId)) {
+                            unmatched.push(rec);
+                        }
+                        return;
+                    }
+
+                    const benKey = makeBenActivityKey(targetBen.beneficiaryId, targetBen.activity);
+                    if (!seenUniqueAssetKeys.has(benKey)) {
+                        seenUniqueAssetKeys.set(benKey, new Set());
+                    }
+                    const uniqueSet = seenUniqueAssetKeys.get(benKey)!;
+                    const dedupeId = rec.unique_id || `${rec.submission_id}::${rec.repeat_id || rec.material_code}`;
+                    if (uniqueSet.has(dedupeId)) {
+                        return;
+                    }
+                    uniqueSet.add(dedupeId);
+
+                    const matIdLower = (rec.material_id || '').trim().toLowerCase();
+                    const matCodeLower = (rec.material_code || '').trim().toLowerCase();
+                    const targetContrib = assetContributionMap.get(matIdLower) || assetContributionMap.get(matCodeLower) || 0;
+
+                    const isAcq = pendingAcquittances[dedupeId] !== undefined
+                        ? pendingAcquittances[dedupeId] === 'Yes'
+                        : false;
+
+                    const asset: Asset = {
+                        code: rec.material_code || '',
+                        materialId: rec.material_id || '',
+                        label: rec.material_name || rec.material_code || 'Unknown Material',
+                        count: rec.quantity || 0,
+                        unit: rec.unit || '',
+                        date: rec.distribution_date || '',
+                        distributor: rec.distributor_name || rec.submitter || '',
+                        activity: normAct || targetBen.activity,
+                        photo: rec.photo || '',
+                        parentKey: rec.submission_id || '',
+                        rowKey: dedupeId,
+                        targetContribution: targetContrib,
+                        acquittanceReceived: isAcq
+                    };
+
+                    targetBen.assets.push(asset);
+                });
+            } else {
+                setOdkError(odkResult.error);
+            }
+
+            setUnmatchedRecords(unmatched);
+
+            // Final pass for calculating target contribution
+            const activityTargetMap = new Map<string, number>();
+            rawMaterialMap.forEach((row: any) => {
+                const assetName = row['Asset Name'] || row['Asset Name '] || '';
+                const contrib = parseFloat(row['Contribution']?.toString().replace(/,/g, '') || '0') || 0;
+                if (assetName && contrib > 0) {
+                    activityTargetMap.set(assetName.toString().trim().toLowerCase(), contrib);
+                }
+            });
+
+            const allMerged = Array.from(mergedMap.values());
+            allMerged.forEach(b => {
+                let targetContrib = 0;
+                const normalizedActivity = getContribActivityColumn(b.activity) || b.activity;
+                b.activity = normalizedActivity;
+
+                const activityLower = b.activity.toLowerCase();
+                if (activityLower.includes('processing') || activityLower.includes('asc')) {
+                    targetContrib = b.assets.reduce((sum, a) => sum + ((a.targetContribution || 0) * (a.count || 1)), 0);
+                } else {
+                    targetContrib = activityTargetMap.get(activityLower) || activityTargetMap.get(activityLower.replace(/byp-/, '')) || 0;
+                    if (targetContrib === 0) {
+                        if (activityLower.includes('eco-farmpond') || activityLower.includes('eco formpond')) targetContrib = activityTargetMap.get('eco-farm pond') || 10000;
+                        else if (activityLower === 'ns' || activityLower === 'byp-ns') targetContrib = activityTargetMap.get('ns') || 1000;
+                        else if (activityLower === 'bfe' || activityLower === 'byp-bfe') targetContrib = activityTargetMap.get('bfe') || 10000;
+                        else if (activityLower.includes('goatery')) targetContrib = activityTargetMap.get('goat shed') || 6000;
+                    }
+                }
+                b.targetContribution = targetContrib;
+            });
+
+            setUnitContributionMap(activityTargetMap);
+            setData(allMerged);
+        } catch (err) {
+            console.warn('Beneficiary fetch failed', err);
+        } finally {
+            setLoading(false);
+            setRefreshingMaterials(false);
+        }
+    }, [makeBenActivityKey, normalizeActivityName, parseCSV]);
 
     useEffect(() => {
-        const fetchData = async () => {
-            setLoading(true);
-            try {
-                // Fetch Data in Parallel
-                const safeFetch = (url: string) => fetch(getProxyUrl(url)).catch(err => {
-                    console.warn("Fetch failed for " + url, err);
-                    return { ok: false, text: async () => '' } as any;
-                });
-                
-                const [masterRes, distRes, targetRes, contribRes, materialMapRes, baselineRes] = await Promise.all([
-                    safeFetch(`${BENEFICIARY_DATA_URL}&t=${Date.now()}`),
-                    safeFetch(`${ASSET_DISTRIBUTION_URL}&t=${Date.now()}`),
-                    safeFetch(`${MASTER_TARGETS_URL}&t=${Date.now()}`),
-                    safeFetch(`${CONTRIBUTION_DATA_URL}&t=${Date.now()}`),
-                    safeFetch(`${MATERIAL_CONTRIBUTION_URL}&t=${Date.now()}`),
-                    safeFetch(`${BASELINE_DATA_URL}&t=${Date.now()}`)
-                ]);
-
-                const masterText = await masterRes.text();
-                const distText = await distRes.text();
-                const targetText = targetRes.ok ? await targetRes.text() : '';
-                const contribText = contribRes.ok ? await contribRes.text() : '';
-                const materialMapText = materialMapRes.ok ? await materialMapRes.text() : '';
-                const baselineText = baselineRes.ok ? await baselineRes.text() : '';
-
-                const masterData = parseCSV(masterText, 'Master List');
-                const distData = parseCSV(distText, 'Distribution List');
-                const baselineData = parseCSV(baselineText, 'Baseline List');
-
-                // Basic generic CSV parser for targets
-                const parseGenericCSV = (csv: string) => {
-                    const lines = csv.split(/\r?\n/).filter(line => line.trim());
-                    if (lines.length < 2) return [];
-                    const headers = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g, ''));
-                    return lines.slice(1).map(line => {
-                        const values: string[] = [];
-                        let cur = '';
-                        let inQuotes = false;
-                        for (let i = 0; i < line.length; i++) {
-                            if (line[i] === '"') inQuotes = !inQuotes;
-                            else if (line[i] === ',' && !inQuotes) { values.push(cur.trim()); cur = ''; }
-                            else cur += line[i];
-                        }
-                        values.push(cur.trim());
-                        return headers.reduce((obj, header, index) => {
-                            obj[header] = values[index] ? values[index].replace(/^"|"$/g, '') : '';
-                            return obj;
-                        }, {} as any);
-                    });
-                };
-
-                const getContribActivityColumn = (activityName: string) => {
-                    if (!activityName) return '';
-                    const clean = activityName.toUpperCase().replace(/^(BYP|BFE|AFT)[-\s]+/, '').replace(/[\s_-]/g, '');
-                    
-                    if (clean === 'NS') return 'BYP-NS';
-                    if (clean === 'BFE') return 'BYP-BFE';
-                    if (clean.includes('FISHERIES')) return 'Fisheries';
-                    if (clean === 'CROPS' || clean.includes('CROPMODELS')) return 'Crop Models';
-                    if (clean === 'ECOFARMPOND') return 'Eco-Farmpond';
-                    if (clean === 'PROCESSINGHUBS' || clean.includes('PROCESSING')) return 'Processing Hubs';
-                    if (clean === 'ASC') return 'ASC';
-                    if (clean === 'GOATERY' || clean.includes('GOATSHED') || clean === 'GOAT') return 'goatery';
-                    if (clean === 'MOBILEIRRIGATION') return 'Mobile Irrigation';
-                    if (clean === 'FIXEDIRRIGATION' || clean.includes('FIXED')) return 'Fixed Irrigation';
-                    if (clean.includes('IRRIGATION')) return 'Mobile Irrigation';
-                    return activityName;
-                };
-
-                const rawTargets = parseGenericCSV(targetText);
-                const parsedTargets = rawTargets.map((r: any) => ({
-                    cluster: r['Cluster'] || r['cluster'] || '',
-                    activity: getContribActivityColumn(r['activity'] || r['Activity'] || ''),
-                    target: parseFloat(r['Target'] || '0') || 0,
-                    contributionTarget: parseFloat(r['Contribution Target'] || '0') || 0,
-                    financialYear: r['Financial Year'] || r['Financial year'] || r['financial_year'] || r['FY'] || r['financial_year '] || '',
-                    materialTarget: parseFloat(r['Material Target'] || r['material_target'] || '0') || 0
-                }));
-                setTargets(parsedTargets);
-                setBaselineSize(baselineData.length);
-
-                const rawContrib = parseGenericCSV(contribText);
-                const contribMap = new Map<string, Record<string, number>>();
-                rawContrib.forEach((row: any) => {
-                    const id = row['HH_Id'] || row['HH_ID'] || row['HHID'] || row['HH ID'] || row['Farmer ID'] || row['FARMERID'];
-                    const activity = getContribActivityColumn(row['Activity_name'] || row['Activity Name'] || '');
-                    const amount = parseFloat((row['Total Amount Paid '] || row['Total Amount Paid'] || row['Contribution Amount'] || '0').toString().replace(/,/g, '')) || 0;
-                    if (id && activity) {
-                        const hhid = id.toString().trim();
-                        if (!contribMap.has(hhid)) contribMap.set(hhid, {});
-                        const obj = contribMap.get(hhid);
-                        if (obj) {
-                            obj[activity] = (obj[activity] || 0) + amount;
-                        }
-                    }
-                });
-
-                const rawMaterialMap = parseGenericCSV(materialMapText);
-                const assetContributionMap = new Map<string, number>();
-                rawMaterialMap.forEach((row: any) => {
-                    const code = row['Asset Code'] || row['Asset_code'] || row['this_material_code'] || '';
-                    const contrib = parseFloat(row['Contribution']?.toString().replace(/,/g, '') || '0') || 0;
-                    if (code) {
-                        assetContributionMap.set(code.toString().trim().toLowerCase(), contrib);
-                    }
-                });
-
-                // Merge Data
-                const mergedMap = new Map<string, Beneficiary>();
-                
-                // Add all from master first
-                masterData.forEach(b => {
-                    const key = b.beneficiaryId;
-                    const hhId = b.hhId;
-                    if (key) {
-                        const cObj = hhId ? contribMap.get(hhId.toString().trim()) : undefined;
-                        let contrib = 0;
-                        if (cObj) {
-                            const colName = getContribActivityColumn(b.activity);
-                            if (colName && cObj[colName]) {
-                                contrib = cObj[colName];
-                            }
-                        }
-                        b.contribution = contrib;
-                        mergedMap.set(key, b);
-                    }
-                });
-
-                // Merge distribution data
-                distData.forEach(b => {
-                    const key = b.beneficiaryId;
-                    if (key && mergedMap.has(key)) {
-                        const existing = mergedMap.get(key)!;
-                        
-                        b.assets.forEach(a => {
-                            a.targetContribution = assetContributionMap.get(a.materialId.trim().toLowerCase()) 
-                                || assetContributionMap.get(a.code.trim().toLowerCase()) 
-                                || 0;
-                        });
-
-                        // Add assets from distribution list
-                        if (b.assets.length > 0) {
-                            // Avoid duplicates
-                            b.assets.forEach(newAsset => {
-                                const isDuplicate = existing.assets.some(a => 
-                                    a.label === newAsset.label && a.date === newAsset.date
-                                );
-                                if (!isDuplicate) existing.assets.push(newAsset);
-                            });
-                        }
-                    }
-                });
-
-                // Final pass for calculating target contribution
-                const activityTargetMap = new Map<string, number>();
-                rawMaterialMap.forEach((row: any) => {
-                    const assetName = row['Asset Name'] || row['Asset Name '] || '';
-                    const contrib = parseFloat(row['Contribution']?.toString().replace(/,/g, '') || '0') || 0;
-                    if (assetName && contrib > 0) {
-                        activityTargetMap.set(assetName.toString().trim().toLowerCase(), contrib);
-                    }
-                });
-
-                const allMerged = Array.from(mergedMap.values());
-                allMerged.forEach(b => {
-                    let targetContrib = 0;
-                    const normalizedActivity = getContribActivityColumn(b.activity) || b.activity;
-                    // Persist the normalized activity so everything aligns correctly for filtering and counting
-                    b.activity = normalizedActivity;
-
-                    const activityLower = b.activity.toLowerCase();
-                    if (activityLower.includes('processing') || activityLower.includes('asc')) {
-                        // calculate based on assets
-                        targetContrib = b.assets.reduce((sum, a) => sum + ((a.targetContribution || 0) * (a.count || 1)), 0);
-                    } else {
-                        targetContrib = activityTargetMap.get(activityLower) || activityTargetMap.get(activityLower.replace(/byp-/, '')) || 0;
-                        if (targetContrib === 0) {
-                            if (activityLower.includes('eco-farmpond') || activityLower.includes('eco formpond')) targetContrib = activityTargetMap.get('eco-farm pond') || 10000;
-                            else if (activityLower === 'ns' || activityLower === 'byp-ns') targetContrib = activityTargetMap.get('ns') || 1000;
-                            else if (activityLower === 'bfe' || activityLower === 'byp-bfe') targetContrib = activityTargetMap.get('bfe') || 10000;
-                            else if (activityLower.includes('goatery')) targetContrib = activityTargetMap.get('goat shed') || 6000;
-                        }
-                    }
-                    b.targetContribution = targetContrib;
-                });
-
-                setUnitContributionMap(activityTargetMap);
-                setData(allMerged);
-            } catch (err) {
-                console.warn("Beneficiary fetch failed", err);
-            } finally {
-                setLoading(false);
-            }
-        };
-        fetchData();
-    }, []);
+        loadData(false);
+    }, [loadData]);
 
     // Filter Options
     const clusterOptions = useMemo(() => ['All', ...Array.from(new Set(data.map(d => (d.cluster || '').trim()))).filter(Boolean).sort()], [data]);
@@ -1012,9 +1110,25 @@ const BeneficiaryExplorer: React.FC<BeneficiaryExplorerProps> = ({ onBack }) => 
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                 <div>
                     <h1 className="text-2xl font-black text-gray-900 dark:text-white uppercase tracking-tight">Beneficiary Explorer</h1>
-                    <p className="text-[10px] font-black text-indigo-500 uppercase tracking-[0.2em] mt-1">Real-time Field Intelligence & Demographics</p>
+                    <p className="text-[10px] font-black text-indigo-500 uppercase tracking-[0.2em] mt-1">
+                        Google Sheets Beneficiary Master • ODK Central Live Material Distribution
+                    </p>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                    {lastSynced && (
+                        <div className="flex items-center gap-1.5 px-3 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-[10px] font-bold text-gray-600 dark:text-gray-300">
+                            <Clock className="w-3.5 h-3.5 text-indigo-500" />
+                            <span>Synced: {new Date(lastSynced).toLocaleString()}</span>
+                        </div>
+                    )}
+                    <button
+                        onClick={() => loadData(true)}
+                        disabled={refreshingMaterials}
+                        className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-sm"
+                    >
+                        <RefreshCw className={cn("w-3.5 h-3.5", refreshingMaterials && "animate-spin")} />
+                        {refreshingMaterials ? 'Refreshing...' : 'Refresh Material Data'}
+                    </button>
                     <button 
                         onClick={downloadCSV}
                         className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-[10px] font-black uppercase tracking-widest text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-all shadow-sm"
@@ -1033,6 +1147,73 @@ const BeneficiaryExplorer: React.FC<BeneficiaryExplorerProps> = ({ onBack }) => 
                     )}
                 </div>
             </div>
+
+            {odkError && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 rounded-2xl text-rose-800 dark:text-rose-200">
+                    <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <div>
+                            <p className="text-xs font-black uppercase tracking-wider">ODK Central Material Distribution Unavailable</p>
+                            <p className="text-xs font-medium mt-0.5">{odkError} Google Sheets beneficiary master records are still shown.</p>
+                        </div>
+                    </div>
+                    <button
+                        onClick={() => loadData(true)}
+                        className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-black uppercase tracking-wider shrink-0"
+                    >
+                        Retry Sync
+                    </button>
+                </div>
+            )}
+
+            {unmatchedRecords.length > 0 && (
+                <div className="bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 rounded-2xl overflow-hidden">
+                    <button
+                        type="button"
+                        onClick={() => setShowUnmatched(v => !v)}
+                        className="w-full px-4 py-3 flex items-center justify-between text-left"
+                    >
+                        <div className="flex items-center gap-2.5">
+                            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                            <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                                {unmatchedRecords.length} ODK Material Distribution {unmatchedRecords.length === 1 ? 'record' : 'records'} ({new Set(unmatchedRecords.map(r => r.beneficiary_id)).size} unmatched Beneficiary IDs) did not match the Google Sheets Beneficiary Master list.
+                            </span>
+                        </div>
+                        <span className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-300 flex items-center gap-1 shrink-0">
+                            {showUnmatched ? 'Hide' : 'Inspect'}
+                            {showUnmatched ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                        </span>
+                    </button>
+                    {showUnmatched && (
+                        <div className="border-t border-amber-200/70 dark:border-amber-900/40 max-h-60 overflow-auto bg-white dark:bg-gray-900/40">
+                            <table className="w-full text-left border-collapse text-xs">
+                                <thead>
+                                    <tr className="bg-amber-50/60 dark:bg-amber-950/40 text-[9px] font-black uppercase text-amber-800 dark:text-amber-300 border-b border-amber-100">
+                                        <th className="px-3 py-2">Beneficiary ID</th>
+                                        <th className="px-3 py-2">ODK Beneficiary Name</th>
+                                        <th className="px-3 py-2">Cluster / GP / Village</th>
+                                        <th className="px-3 py-2">Material</th>
+                                        <th className="px-3 py-2 text-right">Qty</th>
+                                        <th className="px-3 py-2">Date</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-amber-100/60 dark:divide-gray-800">
+                                    {unmatchedRecords.slice(0, 100).map((r) => (
+                                        <tr key={r.unique_id}>
+                                            <td className="px-3 py-1.5 font-mono font-bold text-gray-800 dark:text-gray-200">{r.beneficiary_id || 'Missing'}</td>
+                                            <td className="px-3 py-1.5 font-semibold text-gray-700 dark:text-gray-300">{r.beneficiary_name || '-'}</td>
+                                            <td className="px-3 py-1.5 text-gray-600 dark:text-gray-400">{formatClusterLabel(r.cluster)} / {r.gp || '-'} / {r.village || '-'}</td>
+                                            <td className="px-3 py-1.5 font-semibold text-gray-800 dark:text-gray-200">{r.material_name}</td>
+                                            <td className="px-3 py-1.5 text-right font-bold">{r.quantity} {r.unit}</td>
+                                            <td className="px-3 py-1.5 text-gray-500">{r.distribution_date || '-'}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* 2. FILTERS */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-7 gap-2 bg-white dark:bg-gray-800 p-3 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm">
@@ -1207,7 +1388,7 @@ const BeneficiaryExplorer: React.FC<BeneficiaryExplorerProps> = ({ onBack }) => 
                         </thead>
                         <tbody className="divide-y divide-gray-50 dark:divide-gray-800">
                             {sortedData.length > 0 ? sortedData.map((b, i) => (
-                                <React.Fragment key={i}>
+                                <React.Fragment key={`${b.beneficiaryId}-${b.activity}-${i}`}>
                                     <tr 
                                         onClick={() => toggleRow(i)}
                                         className="hover:bg-gray-50/50 dark:hover:bg-gray-700/30 transition-colors group cursor-pointer"
@@ -1256,7 +1437,7 @@ const BeneficiaryExplorer: React.FC<BeneficiaryExplorerProps> = ({ onBack }) => 
                                     </tr>
                                     {expandedRows.has(i) && (
                                         <tr className="bg-gray-50/30 dark:bg-gray-900/20">
-                                            <td colSpan={6} className="px-6 py-4">
+                                            <td colSpan={7} className="px-6 py-4">
                                                 <BeneficiaryExpandedDetails b={b} setPreviewImage={setPreviewImage} formatDriveUrl={formatDriveUrl} />
                                             </td>
                                         </tr>

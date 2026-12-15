@@ -1,7 +1,9 @@
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { STAFF_ATTENDANCE_LOG_URL, getProxyUrl } from '../config';
-import { MapPin, Calendar, Clock, ChevronRight, User, Shield, Info, AlertCircle, X, ChevronLeft, Map as MapIcon } from 'lucide-react';
+import { MapPin, Calendar, Clock, ChevronRight, User, Shield, Info, AlertCircle, X, ChevronLeft, Map as MapIcon, Maximize2, Minimize2 } from 'lucide-react';
 import { generateCalendarDays } from '../utils/calendar';
 
 interface StaffAttendanceLog {
@@ -38,30 +40,13 @@ const AttendanceMonitoring: React.FC = () => {
     const [selectedStaff, setSelectedStaff] = useState<StaffDaySummary | null>(null);
     const [currentMonth, setCurrentMonth] = useState(new Date());
     const [viewMode, setViewMode] = useState<'calendar' | 'map'>('calendar');
-    const [mapLoaded, setMapLoaded] = useState(false);
     const [loading, setLoading] = useState(false);
     const [mapZoom, setMapZoom] = useState(12);
+    const [isMapFullscreen, setIsMapFullscreen] = useState(false);
 
     const mapRef = useRef<HTMLDivElement>(null);
-    const googleMap = useRef<any>(null);
-    const markers = useRef<any[]>([]);
-    const lines = useRef<any[]>([]);
-
-    // Load Google Maps Script
-    useEffect(() => {
-        const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-        if (!window.google?.maps && !document.getElementById('google-maps-script')) {
-            const script = document.createElement('script');
-            script.id = 'google-maps-script';
-            script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=places`;
-            script.async = true;
-            script.defer = true;
-            script.onload = () => setMapLoaded(true);
-            document.head.appendChild(script);
-        } else if (window.google?.maps) {
-            setMapLoaded(true);
-        }
-    }, []);
+    const leafletMap = useRef<L.Map | null>(null);
+    const overlayGroup = useRef<L.LayerGroup | null>(null);
 
     const parseCSV = (csv: string): StaffAttendanceLog[] => {
         const lines = csv.split(/\r?\n/).filter(l => l.trim());
@@ -188,32 +173,57 @@ const AttendanceMonitoring: React.FC = () => {
     }, [filteredLogs]);
 
     const prevLogsRef = useRef<string>('');
-    
-    const initMap = useCallback(() => {
-        if (!mapLoaded || !mapRef.current || !window.google?.maps) return;
 
-        if (!googleMap.current) {
-            googleMap.current = new window.google.maps.Map(mapRef.current, {
-                zoom: 12,
-                center: { lat: 17.3850, lng: 78.4867 },
-                mapTypeId: 'satellite',
-                mapTypeControl: true,
-                streetViewControl: false,
-                fullscreenControl: true,
+    const initMap = useCallback(() => {
+        if (viewMode !== 'map' || !mapRef.current) return;
+
+        if (!leafletMap.current) {
+            const satelliteLayer = L.tileLayer(
+                'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+                { attribution: 'Tiles &copy; Esri', maxZoom: 19 }
+            );
+            const satelliteLabels = L.tileLayer(
+                'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+                { attribution: '', maxZoom: 19, opacity: 0.85 }
+            );
+            const satelliteHybrid = L.layerGroup([satelliteLayer, satelliteLabels]);
+            const streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '&copy; OpenStreetMap contributors',
+                maxZoom: 19,
             });
 
-            googleMap.current.addListener('zoom_changed', () => {
-                const newZoom = googleMap.current.getZoom();
+            const map = L.map(mapRef.current, {
+                center: [18.948, 83.792],
+                zoom: 12,
+                layers: [satelliteHybrid],
+                scrollWheelZoom: true,
+            });
+
+            L.control
+                .layers(
+                    { 'Satellite (Esri)': satelliteHybrid, OpenStreetMap: streetLayer },
+                    undefined,
+                    { position: 'topright' }
+                )
+                .addTo(map);
+
+            map.on('zoomend', () => {
+                const newZoom = map.getZoom();
                 setMapZoom((prev: number) => (newZoom !== prev ? newZoom : prev));
             });
+
+            overlayGroup.current = L.layerGroup().addTo(map);
+            leafletMap.current = map;
+            setTimeout(() => map.invalidateSize(), 120);
         }
 
-        markers.current.forEach(m => m.setMap(null));
-        markers.current = [];
-        lines.current.forEach(l => l.setMap(null));
-        lines.current = [];
+        const map = leafletMap.current;
+        const group = overlayGroup.current;
+        if (!map || !group) return;
 
-        const bounds = new window.google.maps.LatLngBounds();
+        group.clearLayers();
+
+        const bounds = L.latLngBounds([]);
         let hasValidPoints = false;
 
         const project = (lat: number, lng: number) => {
@@ -227,8 +237,8 @@ const AttendanceMonitoring: React.FC = () => {
 
         const zoomLevel = mapZoom || 12;
         const scale = Math.pow(2, zoomLevel);
-        const PIXEL_THRESHOLD = 80; // Distance in pixels to group markers
-        
+        const PIXEL_THRESHOLD = 80;
+
         type Cluster = {
             centerLat: number;
             centerLng: number;
@@ -241,7 +251,7 @@ const AttendanceMonitoring: React.FC = () => {
 
         filteredLogs.forEach(log => {
             if (isNaN(log.lat) || isNaN(log.lng) || log.lat === 0 || log.lng === 0) return;
-            
+
             const worldCoord = project(log.lat, log.lng);
             const pixelX = worldCoord.x * scale;
             const pixelY = worldCoord.y * scale;
@@ -262,7 +272,7 @@ const AttendanceMonitoring: React.FC = () => {
                 const total = foundCluster.logs.length;
                 foundCluster.centerLat = ((foundCluster.centerLat * (total - 1)) + log.lat) / total;
                 foundCluster.centerLng = ((foundCluster.centerLng * (total - 1)) + log.lng) / total;
-                
+
                 const newCenterCoord = project(foundCluster.centerLat, foundCluster.centerLng);
                 foundCluster.pixelX = newCenterCoord.x * scale;
                 foundCluster.pixelY = newCenterCoord.y * scale;
@@ -280,114 +290,107 @@ const AttendanceMonitoring: React.FC = () => {
         clusters.forEach(cluster => {
             const groupLogs = cluster.logs;
             const hasMultiple = groupLogs.length > 1;
-            const centerPosition = { lat: cluster.centerLat, lng: cluster.centerLng };
-
-            // Removed center indicator to prefer exact location markers for lines
 
             groupLogs.forEach((log, index) => {
                 hasValidPoints = true;
                 const isMorning = log.slot === 'Morning';
-                let markerPosition = { lat: log.lat, lng: log.lng };
+                let markerLat = log.lat;
+                let markerLng = log.lng;
 
                 if (hasMultiple) {
                     const angle = (index * 2 * Math.PI) / groupLogs.length;
-                    
-                    const zoomLevel = mapZoom || 12;
-                    // Always spread to prevent label overlap regardless of zoom
-                    const pixelDistance = 85 + (groupLogs.length * 10); 
-                    
+                    const pixelDistance = 85 + (groupLogs.length * 10);
+
                     const latDegreesPerPixel = (360 / (256 * Math.pow(2, zoomLevel))) * Math.cos((cluster.centerLat * Math.PI) / 180);
                     const lngDegreesPerPixel = 360 / (256 * Math.pow(2, zoomLevel));
-                    
-                    markerPosition = {
-                        lat: cluster.centerLat + (pixelDistance * latDegreesPerPixel) * Math.sin(angle),
-                        lng: cluster.centerLng + (pixelDistance * lngDegreesPerPixel) * Math.cos(angle)
-                    };
 
-                    const originalLogPosition = { lat: log.lat, lng: log.lng };
-                    const line = new window.google.maps.Polyline({
-                        path: [originalLogPosition, markerPosition],
-                        geodesic: true,
-                        strokeColor: '#FFFFFF',
-                        strokeOpacity: 0.8,
-                        strokeWeight: 4,
-                        map: googleMap.current
-                    });
-                    lines.current.push(line);
+                    markerLat = cluster.centerLat + (pixelDistance * latDegreesPerPixel) * Math.sin(angle);
+                    markerLng = cluster.centerLng + (pixelDistance * lngDegreesPerPixel) * Math.cos(angle);
 
-                    const baseMarker = new window.google.maps.Marker({
-                        position: originalLogPosition,
-                        map: googleMap.current,
-                        icon: {
-                            path: window.google.maps.SymbolPath.CIRCLE,
-                            fillColor: '#4f46e5',
-                            fillOpacity: 1,
-                            strokeColor: '#FFFFFF',
-                            strokeWeight: 2,
-                            scale: 4,
-                        }
-                    });
-                    markers.current.push(baseMarker);
+                    L.polyline(
+                        [[log.lat, log.lng], [markerLat, markerLng]],
+                        { color: '#FFFFFF', opacity: 0.85, weight: 3 }
+                    ).addTo(group);
+
+                    L.circleMarker([log.lat, log.lng], {
+                        radius: 4.5,
+                        fillColor: '#4f46e5',
+                        fillOpacity: 1,
+                        color: '#FFFFFF',
+                        weight: 2,
+                    }).addTo(group);
                 }
 
-                const marker = new window.google.maps.Marker({
-                    position: markerPosition,
-                    map: googleMap.current,
-                    title: `${log.staffName} (${log.slot})`,
-                    label: {
-                        text: log.staffName,
-                        color: '#111827',
-                        fontSize: '11px',
-                        fontWeight: '800',
-                        className: 'bg-white/90 backdrop-blur-md px-2 py-0.5 rounded-lg shadow-sm border border-gray-200 translate-y-5 whitespace-nowrap'
-                    },
-                    icon: {
-                        path: window.google.maps.SymbolPath.CIRCLE,
-                        fillColor: isMorning ? '#10b981' : '#e11d48',
-                        fillOpacity: 1,
-                        strokeColor: '#FFFFFF',
-                        strokeWeight: 2,
-                        scale: 8,
-                    }
+                const dotColor = isMorning ? '#10b981' : '#e11d48';
+                const safeStaffName = log.staffName.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                const staffIcon = L.divIcon({
+                    className: 'leaflet-staff-marker',
+                    html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-8px);">
+                        <div style="width:16px;height:16px;border-radius:9999px;background:${dotColor};border:2px solid #ffffff;box-shadow:0 2px 5px rgba(0,0,0,0.4);"></div>
+                        <div style="margin-top:4px;background:rgba(255,255,255,0.92);color:#111827;font-size:11px;font-weight:800;padding:2px 8px;border-radius:8px;border:1px solid #e5e7eb;box-shadow:0 1px 4px rgba(0,0,0,0.2);white-space:nowrap;">${safeStaffName}</div>
+                    </div>`,
+                    iconSize: [0, 0],
+                    iconAnchor: [0, 0],
+                    popupAnchor: [0, -10],
                 });
 
-                const infoWindowContent = `
-                    <div style="padding: 12px; min-width: 180px; font-family: sans-serif;">
-                        <div style="font-size: 10px; font-weight: 800; color: ${isMorning ? '#10b981' : '#e11d48'}; text-transform: uppercase;">${log.slot} Log</div>
-                        <div style="font-size: 14px; font-weight: 900; margin: 4px 0;">${log.staffName}</div>
+                const safeUser = log.username.replace(/'/g, "\\'");
+                const popupContent = `
+                    <div style="padding: 6px; min-width: 180px; font-family: sans-serif;">
+                        <div style="font-size: 10px; font-weight: 800; color: ${dotColor}; text-transform: uppercase;">${log.slot} Log</div>
+                        <div style="font-size: 14px; font-weight: 900; margin: 4px 0; color: #111827;">${safeStaffName}</div>
                         <div style="font-size: 11px; color: #666; margin-bottom: 8px;">${new Date(log.timestamp).toLocaleTimeString()}</div>
-                        <button onclick="window.dispatchEvent(new CustomEvent('map-select-staff', {detail: '${log.username}'}))" style="width: 100%; padding: 6px; background: #4f46e5; color: white; border: none; border-radius: 4px; font-size: 10px; font-weight: 800; cursor: pointer;">VIEW FULL DETAILS</button>
+                        <button onclick="window.dispatchEvent(new CustomEvent('map-select-staff', {detail: '${safeUser}'}))" style="width: 100%; padding: 6px; background: #4f46e5; color: white; border: none; border-radius: 6px; font-size: 10px; font-weight: 800; cursor: pointer;">VIEW FULL DETAILS</button>
                     </div>
                 `;
 
-                const infoWindow = new window.google.maps.InfoWindow({
-                    content: infoWindowContent
+                const marker = L.marker([markerLat, markerLng], {
+                    icon: staffIcon,
+                    title: `${log.staffName} (${log.slot})`,
                 });
+                marker.bindPopup(popupContent);
+                marker.addTo(group);
 
-                marker.addListener('click', () => {
-                    infoWindow.open(googleMap.current, marker);
-                });
-
-                markers.current.push(marker);
-                bounds.extend(markerPosition);
-                // Also extend to center if multiple, to ensure view encompasses it
-                if (hasMultiple) bounds.extend(centerPosition);
+                bounds.extend([markerLat, markerLng]);
+                if (hasMultiple) bounds.extend([cluster.centerLat, cluster.centerLng]);
             });
         });
 
         const currentLogsHash = filteredLogs.map(l => `${l.username}-${l.timestamp}`).join(',');
-        if (hasValidPoints && prevLogsRef.current !== currentLogsHash) {
-            googleMap.current.fitBounds(bounds);
+        if (hasValidPoints && prevLogsRef.current !== currentLogsHash && bounds.isValid()) {
+            map.fitBounds(bounds, { padding: [48, 48], maxZoom: 15 });
             prevLogsRef.current = currentLogsHash;
         }
-    }, [filteredLogs, mapLoaded, mapZoom]);
+    }, [filteredLogs, viewMode, mapZoom]);
 
     useEffect(() => {
         if (viewMode === 'map') {
-            const t = setTimeout(initMap, 300);
+            const t = setTimeout(initMap, 120);
             return () => clearTimeout(t);
+        } else if (leafletMap.current) {
+            leafletMap.current.remove();
+            leafletMap.current = null;
+            overlayGroup.current = null;
+            prevLogsRef.current = '';
         }
     }, [viewMode, initMap]);
+
+    useEffect(() => {
+        const t = setTimeout(() => {
+            leafletMap.current?.invalidateSize();
+        }, 150);
+        return () => clearTimeout(t);
+    }, [isMapFullscreen]);
+
+    useEffect(() => {
+        return () => {
+            if (leafletMap.current) {
+                leafletMap.current.remove();
+                leafletMap.current = null;
+                overlayGroup.current = null;
+            }
+        };
+    }, []);
 
     useEffect(() => {
         const handleSelect = (e: any) => {
@@ -512,10 +515,18 @@ const AttendanceMonitoring: React.FC = () => {
             <div className="grid grid-cols-1 gap-6">
                 <div className="w-full">
                     {viewMode === 'map' ? (
-                        <div className="bg-white dark:bg-gray-800 rounded-[2.5rem] overflow-hidden border border-gray-100 dark:border-gray-700 shadow-sm relative h-[600px]">
-                            <div ref={mapRef} className="w-full h-full" />
+                        <div className={isMapFullscreen ? 'fixed inset-0 z-[9999] bg-slate-950 p-3 flex flex-col' : 'bg-white dark:bg-gray-800 rounded-[2.5rem] overflow-hidden border border-gray-100 dark:border-gray-700 shadow-sm relative h-[600px]'}>
+                            <div ref={mapRef} className={isMapFullscreen ? 'w-full flex-1 rounded-xl z-0' : 'w-full h-full z-0'} />
+                            <button
+                                type="button"
+                                onClick={() => setIsMapFullscreen(prev => !prev)}
+                                title={isMapFullscreen ? 'Exit Fullscreen' : 'Fullscreen Map'}
+                                className="absolute bottom-4 right-4 z-[400] bg-white/95 hover:bg-white text-slate-800 border border-slate-300 shadow-md rounded-lg p-2 transition-colors cursor-pointer"
+                            >
+                                {isMapFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                            </button>
                             {loading && (
-                                <div className="absolute inset-0 bg-white/50 backdrop-blur-sm flex items-center justify-center">
+                                <div className="absolute inset-0 bg-white/50 backdrop-blur-sm flex items-center justify-center z-[500]">
                                     <div className="w-12 h-12 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
                                 </div>
                             )}

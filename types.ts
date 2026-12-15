@@ -19,6 +19,7 @@ export interface AuthContextType {
   logout: () => void;
   getAllUsers: () => Promise<{ username: string; role: string }[]>;
   registerUser: (username: string, email: string, password: string, isAdmin: boolean) => Promise<boolean>;
+  getAuthToken: () => string | null;
 }
 
 export interface BackendImage {

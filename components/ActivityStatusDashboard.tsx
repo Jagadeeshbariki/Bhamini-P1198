@@ -1,4 +1,3 @@
-import { LETTERHEAD_HEADER_BASE64, LETTERHEAD_FOOTER_BASE64 } from "../utils/letterheadImages";
 import { 
     printA4Letter, 
     downloadA4LetterPdf, 
@@ -6,19 +5,17 @@ import {
     downloadZipA4LettersPdf, 
     printMultipleA4Letters 
 } from "../utils/printLetter";
-import AcknowledgementLetterSheet, { resolveSmartIds, enrichWithOdkAdhaar } from "./AcknowledgementLetterSheet";
+import AcknowledgementLetterSheet, { enrichWithOdkAdhaar } from "./AcknowledgementLetterSheet";
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
     Activity, Calendar, Users, CheckCircle2, AlertCircle, 
-    Search, RefreshCw, LayoutGrid, List, Image as ImageIcon,
-    ArrowLeft, X, ChevronDown, ChevronUp, Filter, Printer, FileText,
-    Download, Eye, Archive, Layers
+    Search, RefreshCw, ArrowLeft, X, Filter, Printer, FileText,
+    Download, Eye, Archive, FileSpreadsheet, RotateCcw
 } from 'lucide-react';
 import { 
     ResponsiveContainer, BarChart, Bar, XAxis, YAxis, 
     CartesianGrid, Tooltip, Legend 
 } from 'recharts';
-import PhotoGallery from './PhotoGallery';
 import { useAuth } from '../hooks/useAuth';
 import { BENEFICIARY_DATA_URL, ASSET_DISTRIBUTION_URL, UPLOAD_LETTERS_SCRIPT_URL, MIS_TARGETS_URL, getProxyUrl } from '../config';
 
@@ -69,20 +66,7 @@ interface ActivityStatusDashboardProps {
 
 
 
-const TELUGU_ASSET_LABELS: Record<string, string> = {
-    "cement bags": "సిమెంట్ బస్తాలు (Cement Bags)",
-    "j bolts (12_inc)": "జే బోల్ట్‌లు (J Bolts 12 Inch)",
-    "mesh roll 4ft": "మెష్ రోల్ 4 అడుగులు (Mesh Roll 4ft)",
-    "asbestos cement sheets 2m": "ఆస్బెస్టాస్ సిమెంట్ షీట్లు (Asbestos Cement Sheets 2M)",
-    "ridge sheet blue sheet": "రిడ్జ్ బ్లూ షీట్ (Ridge Sheet Blue Sheet)",
-    "green shaded net": "గ్రీన్ షేడ్ నెట్ (Green Shaded Net)",
-    "hammer grinders": "హామర్ గ్రైండర్ ప్రాసెసింగ్ యంత్రం (Hammer Grinders)",
-    "bramhastram": "బ్రహ్మాస్త్రం జీవ ద్రావణం (Bramhastram)",
-    "agniastram": "అగ్నిఅస్త్రం జీవ ద్రావణం (Agniastram)",
-    "panchagavya": "పంచగవ్య జీవ ద్రావణం (Panchagavya)",
-    "bio stimulant": "బయో స్టిమ్యులెంట్ (Bio Stimulant)",
-    "seeds": "నాణ్యమైన విత్తనాలు (Quality Seeds)"
-};
+
 
 const ACTIVITY_ASSET_CATALOG: Record<string, { label: string; labelTe: string; unit: string; count: number }[]> = {
     "ns": [
@@ -131,17 +115,7 @@ const ACTIVITY_ASSET_CATALOG: Record<string, { label: string; labelTe: string; u
 };
 
 
-const getAssetDisplayLabel = (mat: any): { title: string } => {
-    const rawLabel = (mat.label || "").trim();
-    const lower = rawLabel.toLowerCase();
-    if (TELUGU_ASSET_LABELS[lower]) {
-        return { title: TELUGU_ASSET_LABELS[lower] };
-    }
-    if (mat.labelTe && mat.labelTe !== rawLabel) {
-        return { title: mat.labelTe };
-    }
-    return { title: rawLabel };
-};
+
 
 const parseCSVLine = (line: string): string[] => {
     const vals: string[] = [];
@@ -190,16 +164,13 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
     const [modalMaterials, setModalMaterials] = useState<any[]>([]);
     const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
     const [selectedLettersIds, setSelectedLettersIds] = useState<Set<string>>(new Set());
-    const [selectedCompletedIds, setSelectedCompletedIds] = useState<Set<string>>(new Set());
     const [batchStagingItems, setBatchStagingItems] = useState<any[]>([]);
     const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; statusText: string } | null>(null);
     const [activeTab, setActiveTab] = useState<"overview" | "eligible" | "letters" | "tracking">("overview");
     const [selectedFY, setSelectedFY] = useState('ALL');
-    const [viewMode, setViewMode] = useState<'grid' | 'table' | 'gallery'>('grid');
     const [debugMode, setDebugMode] = useState(false);
     const [rawSample, setRawSample] = useState<any>(null);
     const [previewImage, setPreviewImage] = useState<string | null>(null);
-    const [expandedActivities, setExpandedActivities] = useState<Record<string, boolean>>({});
     const [beneficiaries, setBeneficiaries] = useState<any[]>([]);
     const [materialsMap, setMaterialsMap] = useState<Map<string, any[]>>(new Map());
     const [uploadedLettersMap, setUploadedLettersMap] = useState<Map<string, any>>(new Map());
@@ -207,6 +178,56 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
     const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
     const [autoDownloadAck, setAutoDownloadAck] = useState(false);
     const [misTargets, setMisTargets] = useState<MisTargetRow[]>([]);
+    const [lockedAckRecords, setLockedAckRecords] = useState<any[]>([]);
+    const [activitySummarySearch, setActivitySummarySearch] = useState('');
+    const [selectedActivityDrilldown, setSelectedActivityDrilldown] = useState<string | null>(null);
+    const [drilldownStatusFilter, setDrilldownStatusFilter] = useState<'ALL' | 'COMPLETED' | 'PENDING'>('ALL');
+    const [drilldownSearch, setDrilldownSearch] = useState('');
+
+    const formatActivityLabel = (code: string): string => {
+        const labels: Record<string, string> = {
+            ns: 'Night Shelter (NS)',
+            crops: 'Crops',
+            asc: 'Agri Service Centre (ASC)',
+            fixed_irrigation: 'Fixed Irrigation',
+            'eco-farmpond': 'Eco-Farmpond',
+            goatery: 'Goatery / Elevated Goat Shed',
+            processing_hubs: 'Processing Hubs',
+            rain_fed_fisheries: 'Rain-fed Fisheries',
+            brc: 'Bio Resource Centre (BRC)',
+            bfe: 'Backyard Poultry / BFE',
+            mobile_irrigation: 'Mobile Irrigation'
+        };
+        const key = String(code || '').trim().toLowerCase();
+        return labels[key] || code;
+    };
+
+    useEffect(() => {
+        fetch('/api/acknowledgements/list')
+            .then(r => r.json())
+            .then(data => {
+                if (data?.success && Array.isArray(data.acknowledgements)) {
+                    setLockedAckRecords(data.acknowledgements);
+                }
+            })
+            .catch(() => {});
+    }, []);
+
+    const resolveLockedAckNumber = (item: any): string => {
+        if (!item) return 'P1198-BHM-2026-000000';
+        const norm = (v: any) => String(v || '').trim().toLowerCase().replace(/^uuid:/i, '');
+        const itemUuid = norm(item.activity_status_UUID || item.submissionId || item.uuid || item.id);
+        const itemBenId = norm(item.beneficiary_id || item.beneficiaryId || item.farmerId || item.hhId);
+        const itemAct = norm(item.activity_name || item.activityName || item.activity);
+
+        const matched = lockedAckRecords.find(a =>
+            (itemUuid && norm(a.activity_status_UUID) === itemUuid) ||
+            (itemBenId && itemBenId !== '-' && itemAct && norm(a.beneficiary_id) === itemBenId && norm(a.activity_name) === itemAct)
+        );
+        if (matched?.acknowledgement_number) return matched.acknowledgement_number;
+        if (item.acknowledgement_number) return item.acknowledgement_number;
+        return `P1198-BHM-2026-${Math.abs(String(item.farmerId || item.hhId || item.beneficiaryId || item.beneficiary_id || '0').split('').reduce((a, c) => ((a << 5) - a) + c.charCodeAt(0), 0)).toString().substring(0, 6)}`;
+    };
 
     // Escape key listener for photo preview modal
     useEffect(() => {
@@ -242,44 +263,64 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
         };
 
         const headers = parseLine(lines[0]).map(h => h.toLowerCase().trim());
-        const getCol = (vals: string[], keywords: string[]) => {
-            for (const kw of keywords) {
-                const idx = headers.findIndex(h => h === kw || h.includes(kw));
-                if (idx !== -1 && vals[idx]) return vals[idx];
+        const getExactThenPartial = (vals: string[], exactKeys: string[], fallbackIncludes: string[] = []) => {
+            for (const kw of exactKeys) {
+                const idx = headers.findIndex(h => h === kw);
+                if (idx !== -1 && vals[idx] && vals[idx].trim() !== '') return vals[idx].trim();
+            }
+            for (const kw of fallbackIncludes) {
+                const idx = headers.findIndex(h => h.includes(kw));
+                if (idx !== -1 && vals[idx] && vals[idx].trim() !== '') return vals[idx].trim();
             }
             return '';
         };
 
         return lines.slice(1).map(line => {
             const vals = parseLine(line);
+            const isDuplicateRaw = getExactThenPartial(vals, ['is duplicate', 'is_duplicate']).toLowerCase();
+            if (isDuplicateRaw === 'true' || isDuplicateRaw === 'yes' || isDuplicateRaw === '1') {
+                return null;
+            }
+            const adhaarVal = getExactThenPartial(
+                vals,
+                ['beneficiary id', 'bnf_section_-adhaar_number_', 'bnf_section-adhaar_number', 'beneficiary_adhaar', 'beneficiary_aadhaar', 'aadhaar_number'],
+                ['adhaar', 'aadhaar']
+            );
+            const hhIdVal = getExactThenPartial(
+                vals,
+                ['hh id', 'location-farmer_id', 'location-show_farmer_id', 'hh_id', 'hhid', 'farmer_id'],
+                ['farmer_id', 'household_id']
+            );
+            const actVal = (() => {
+                const direct = getExactThenPartial(vals, ['activity', 'activity_registration-activity', 'activity_name']);
+                if (direct && !/^\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}$/.test(direct) && !/^\d{4}/.test(direct)) {
+                    return direct;
+                }
+                for (let i = 0; i < headers.length; i++) {
+                    if (headers[i].includes('activity') && !headers[i].includes('date') && !headers[i].includes('time') && !headers[i].includes('remarks') && !headers[i].includes('status')) {
+                        const val = vals[i];
+                        if (val && !/^\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}$/.test(val) && !/^\d{4}/.test(val)) return val.trim();
+                    }
+                }
+                return '';
+            })();
+
             return {
-                beneficiaryId: getCol(vals, ['beneficiary_id', 'beneficiaryid', 'ben_id', 'id', 'farmer_id']),
-                beneficiaryAdhaar: getCol(vals, ['beneficiary_adhaar', 'beneficiary_aadhaar', 'adhaar', 'aadhaar_number', 'aadhaar_no', 'aadhaar_num']),
-                hhId: getCol(vals, ['hh_id', 'hhid', 'household_id']),
-                name: getCol(vals, ['beneficiary_name', 'name', 'farmer_name']),
-                hhHeadName: getCol(vals, ['hh_head', 'household_head', 'head_name', 'head']),
-                age: getCol(vals, ['age']),
-                gender: getCol(vals, ['gender', 'sex']),
-                phoneNumber: getCol(vals, ['phone', 'mobile', 'contact']),
-                benefitDate: getCol(vals, ['benefitted_date', 'benefit_date', 'date', 'registration_date', 'timestamp']),
-                cluster: getCol(vals, ['cluster']),
-                gp: getCol(vals, ['gp', 'gram_panchayat', 'panchayat']),
-                village: getCol(vals, ['village', 'habitation']),
-                activity: (() => {
-                    const actIdx = headers.findIndex(h => h === 'activity' || h === 'activity_registration-activity' || h === 'activity_name');
-                    if (actIdx !== -1 && vals[actIdx] && !/\d{4}/.test(vals[actIdx]) && !/\d{1,2}-[A-Za-z]{3}-\d{4}/.test(vals[actIdx])) {
-                        return vals[actIdx];
-                    }
-                    for (let i = 0; i < headers.length; i++) {
-                        if (headers[i].includes('activity') && !headers[i].includes('date') && !headers[i].includes('time') && !headers[i].includes('remarks')) {
-                            const val = vals[i];
-                            if (val && !/\d{4}/.test(val) && !/\d{1,2}-[A-Za-z]{3}-\d{4}/.test(val)) return val;
-                        }
-                    }
-                    return '';
-                })()
+                beneficiaryId: adhaarVal || hhIdVal,
+                beneficiaryAdhaar: adhaarVal,
+                hhId: hhIdVal,
+                name: getExactThenPartial(vals, ['name', 'bnf_section_-bnf_name_', 'bnf_section-bnf_name', 'location-farmer_name', 'beneficiary_name'], ['farmer_name']),
+                hhHeadName: getExactThenPartial(vals, ['location-father_or_spouse_name', 'hh_head', 'household_head', 'head_name'], ['spouse']),
+                age: getExactThenPartial(vals, ['age', 'bnf_section_-age_', 'bnf_section-age']),
+                gender: getExactThenPartial(vals, ['gender', 'bnf_section_-gender_', 'bnf_section-gender']),
+                phoneNumber: getExactThenPartial(vals, ['phone number', 'bnf_section_-phone_number_', 'bnf_section-phone_number', 'phone', 'mobile']),
+                benefitDate: getExactThenPartial(vals, ['date of registration', 'activity_registration-date_reg', 'submissiondate', 'benefitted_date', 'registration_date']),
+                cluster: getExactThenPartial(vals, ['cluster', 'location_info/cluster']),
+                gp: getExactThenPartial(vals, ['gp', 'location-gp', 'gram_panchayat']),
+                village: getExactThenPartial(vals, ['village', 'location-village', 'habitation']),
+                activity: actVal
             };
-        }).filter(b => b.beneficiaryId || b.beneficiaryAdhaar || b.name);
+        }).filter((b): b is NonNullable<typeof b> => Boolean(b && (b.beneficiaryId || b.beneficiaryAdhaar || b.hhId || b.name)));
     };
 
     const getFinancialYear = (dateStr: string): string => {
@@ -581,44 +622,37 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
             });
 
             
-            // Preload complete materials map from server
-            try {
-                const matAllRes = await fetch("/api/materials/all").then(safeJson).catch(() => ({ success: false, map: {} }));
-                if (matAllRes.success && matAllRes.map) {
-                    const loadedMap = new Map<string, any[]>();
-                    for (const [k, v] of Object.entries(matAllRes.map)) {
-                        loadedMap.set(k.toLowerCase().trim(), v as any[]);
-                    }
-                    setMaterialsMap(loadedMap);
-                }
-            } catch (matLoadErr) {
-                console.warn("Failed to preload materials map:", matLoadErr);
-            }
-
-            // Fetch uploaded letters matching by UUID
-            try {
-                const ulRes = await fetch(`/api/gas-proxy?url=${encodeURIComponent(UPLOAD_LETTERS_SCRIPT_URL)}`).then(safeJson).catch(() => ({ success: false, records: [] }));
-                if (ulRes.success && Array.isArray(ulRes.records)) {
-                    const ulMap = new Map<string, any>();
-                    ulRes.records.forEach((rec: any) => {
-                        if (rec.submissionId) {
-                            ulMap.set(String(rec.submissionId).toLowerCase().trim(), rec);
-                        }
-                    });
-                    setUploadedLettersMap(ulMap);
-                }
-            } catch (ulErr) {
-                console.warn("Failed to fetch uploaded letters:", ulErr);
-            }
-
             const sortedRecords = records.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
             setData(sortedRecords);
 
-            const initialExpanded: Record<string, boolean> = {};
-            Array.from(new Set(sortedRecords.map(r => r.activity))).forEach(act => {
-                initialExpanded[act] = true;
-            });
-            setExpandedActivities(initialExpanded);
+            // Load secondary acknowledgement metadata in the background so Overview renders immediately
+            fetch("/api/materials/all")
+                .then(safeJson)
+                .then(matAllRes => {
+                    if (matAllRes?.success && matAllRes.map) {
+                        const loadedMap = new Map<string, any[]>();
+                        for (const [k, v] of Object.entries(matAllRes.map)) {
+                            loadedMap.set(k.toLowerCase().trim(), v as any[]);
+                        }
+                        setMaterialsMap(loadedMap);
+                    }
+                })
+                .catch(matLoadErr => console.warn("Failed to preload materials map:", matLoadErr));
+
+            fetch(`/api/gas-proxy?url=${encodeURIComponent(UPLOAD_LETTERS_SCRIPT_URL)}`)
+                .then(safeJson)
+                .then(ulRes => {
+                    if (ulRes?.success && Array.isArray(ulRes.records)) {
+                        const ulMap = new Map<string, any>();
+                        ulRes.records.forEach((rec: any) => {
+                            if (rec.submissionId) {
+                                ulMap.set(String(rec.submissionId).toLowerCase().trim(), rec);
+                            }
+                        });
+                        setUploadedLettersMap(ulMap);
+                    }
+                })
+                .catch(ulErr => console.warn("Failed to fetch uploaded letters:", ulErr));
 
         } catch (err: any) {
             setError(err.message);
@@ -632,16 +666,22 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
     }, []);
 
     const clustersList = useMemo(() => {
-        return ['ALL', ...Array.from(new Set(data.map(d => d.cluster))).sort()];
-    }, [data]);
+        const set = new Set<string>();
+        beneficiaries.forEach(b => { if (b.cluster) set.add(b.cluster); });
+        data.forEach(d => { if (d.cluster) set.add(d.cluster); });
+        return ['ALL', ...Array.from(set).sort()];
+    }, [beneficiaries, data]);
 
     const activitiesList = useMemo(() => {
-        return ['ALL', ...Array.from(new Set(data.map(d => d.activity))).sort()];
-    }, [data]);
+        const set = new Set<string>();
+        beneficiaries.forEach(b => { if (b.activity) set.add(b.activity); });
+        data.forEach(d => { if (d.activity) set.add(d.activity); });
+        return ['ALL', ...Array.from(set).sort()];
+    }, [beneficiaries, data]);
 
     const statusesList = useMemo(() => {
-        return ['ALL', ...Array.from(new Set(data.map(d => d.status))).sort()];
-    }, [data]);
+        return ['ALL', 'Completed', 'Pending', 'In Progress', 'Not Submitted'];
+    }, []);
 
     const financialYearsList = useMemo(() => {
         const set = new Set(['ALL', '2025-26', '2026-27', '2027-28', '2028-Part']);
@@ -674,30 +714,6 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
         });
         return map;
     }, [misTargets, selectedFY]);
-
-    const filteredData = useMemo(() => {
-        return data.filter(d => {
-            const computedAckNum = `P1198-BHM-2026-${Math.abs(String(d.farmerId || d.hhId || '0').split('').reduce((a,c)=>((a<<5)-a)+c.charCodeAt(0),0)).toString().substring(0,6)}`;
-            const matchesSearch = 
-                d.activity.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                d.village.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                d.submitter.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                d.beneficiaryName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                d.beneficiaryAdhaar.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                d.hhId.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                d.farmerId.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                (d.uuid && d.uuid.toLowerCase().includes(searchQuery.toLowerCase())) ||
-                (d.id && d.id.toLowerCase().includes(searchQuery.toLowerCase())) ||
-                computedAckNum.toLowerCase().includes(searchQuery.toLowerCase());
-            
-            const matchesCluster = selectedCluster === 'ALL' || d.cluster === selectedCluster;
-            const matchesActivity = selectedActivity === 'ALL' || d.activity === selectedActivity || matchActivityName(selectedActivity, d.activity);
-            const matchesStatus = selectedStatus === 'ALL' || d.status === selectedStatus;
-            const matchesFY = selectedFY === 'ALL' || d.financialYear === selectedFY || d.financialYear.includes(selectedFY) || normFY(d.financialYear) === selectedFY;
-
-            return matchesSearch && matchesCluster && matchesActivity && matchesStatus && matchesFY;
-        });
-    }, [data, searchQuery, selectedCluster, selectedActivity, selectedStatus, selectedFY]);
 
     const eligibleBeneficiaries = useMemo(() => {
         return data.filter(d => {
@@ -800,7 +816,10 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
 
     const openAckLetter = async (item: any, autoDownload = false) => {
         if (!item) return;
-        const enriched = enrichWithOdkAdhaar(item, submissions, beneficiaries);
+        const enriched = {
+            ...enrichWithOdkAdhaar(item, submissions, beneficiaries),
+            acknowledgement_number: resolveLockedAckNumber(item)
+        };
         setAckLetterData(enriched);
         if (autoDownload) {
             setAutoDownloadAck(true);
@@ -866,7 +885,10 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
         setBatchProgress({ current: 0, total: items.length, statusText: 'Resolving materials & asset catalogs...' });
 
         const resolvedItems = await Promise.all(items.map(async (item) => {
-            const enriched = enrichWithOdkAdhaar(item, submissions, beneficiaries);
+            const enriched = {
+                ...enrichWithOdkAdhaar(item, submissions, beneficiaries),
+                acknowledgement_number: resolveLockedAckNumber(item)
+            };
             let mats = getIssuedMaterials(enriched);
             if (!mats || mats.length === 0) {
                 try {
@@ -991,166 +1013,435 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
     };
 
     const stats = useMemo(() => {
-        const subMapById = new Map<string, any>();
-        const subMapByAdhaar = new Map<string, any>();
-        data.forEach(d => {
-            if (d.beneficiaryId) subMapById.set(d.beneficiaryId.toLowerCase().trim(), d);
-            if (d.farmerId && d.farmerId !== '-') subMapById.set(d.farmerId.toLowerCase().trim(), d);
-            if (d.hhId && d.hhId !== '-') subMapById.set(d.hhId.toLowerCase().trim(), d);
-            if (d.beneficiaryAdhaar && d.beneficiaryAdhaar !== '-') subMapByAdhaar.set(d.beneficiaryAdhaar.toLowerCase().trim(), d);
-        });
+        const normKey = (v: any) => String(v || '').trim().toLowerCase();
+        const isCompletedStatus = (st: string) => {
+            const s = normKey(st);
+            return s === 'completed' || s === 'complete' || s === 'yes' || (s.includes('complete') && !s.includes('not') && !s.includes('in'));
+        };
 
-        const targetBeneficiaries = beneficiaries.length > 0 ? beneficiaries : data.map(d => ({
-            beneficiaryId: d.beneficiaryId || d.farmerId,
-            beneficiaryAdhaar: d.beneficiaryAdhaar,
-            activity: d.activity,
-            cluster: d.cluster,
-            benefitDate: d.date
-        }));
+        // Index ODK Activity Status submissions strictly scoped by (Activity + Aadhaar/BenID) and (Activity + HH/FarmerID)
+        // Prefer Completed over In Progress if a beneficiary has multiple ODK submissions for the same activity
+        const subByActAndId = new Map<string, StatusRecord>();
+        const putSub = (key: string, rec: StatusRecord) => {
+            const prev = subByActAndId.get(key);
+            if (!prev || (!isCompletedStatus(prev.status) && isCompletedStatus(rec.status))) {
+                subByActAndId.set(key, rec);
+            }
+        };
 
-        const filteredBeneficiaries = targetBeneficiaries.filter(b => {
-            const fy = normFY(getFinancialYear(b.benefitDate));
-            const matchesFY = selectedFY === 'ALL' || fy === selectedFY || b.benefitDate.includes(selectedFY);
-            const matchesCluster = selectedCluster === 'ALL' || b.cluster === selectedCluster;
-            const bActivity = b.activity || (b.beneficiaryId && subMapById.get(b.beneficiaryId.toLowerCase().trim())?.activity) || 'General Activity';
-            const matchesActivity = selectedActivity === 'ALL' || bActivity === selectedActivity || matchActivityName(selectedActivity, bActivity);
+        const filteredOdkSubmissions = data.filter(d => {
+            const fy = normFY(d.financialYear || getFinancialYear(d.benefitDate || d.date));
+            const matchesFY = selectedFY === 'ALL' || fy === selectedFY || (d.financialYear || '').includes(selectedFY);
+            const matchesCluster = selectedCluster === 'ALL' || normKey(d.cluster) === normKey(selectedCluster);
+            const matchesActivity = selectedActivity === 'ALL' || normKey(d.activity) === normKey(selectedActivity) || matchActivityName(selectedActivity, d.activity);
             return matchesFY && matchesCluster && matchesActivity;
         });
 
-        const fullActivityMap: Record<string, { activity: string; completed: number; pending: number; total: number; target: number; unit: string; statusCounts: Record<string, number> }> = {};
-
-        // Pre-populate with targets from MIS_TARGETS_URL
-        Object.entries(targetByActivityName).forEach(([tName, tObj]) => {
-            fullActivityMap[tName] = {
-                activity: tName,
-                completed: 0,
-                pending: 0,
-                total: 0,
-                target: tObj.target,
-                unit: tObj.unit,
-                statusCounts: {}
-            };
+        data.forEach(d => {
+            const actNorm = normKey(d.activity);
+            if (!actNorm) return;
+            const adh = normKey(d.beneficiaryAdhaar);
+            const fId = normKey(d.farmerId);
+            const hId = normKey(d.hhId);
+            if (adh && adh !== '-') putSub(`adh:${adh}|${actNorm}`, d);
+            if (fId && fId !== '-') putSub(`id:${fId}|${actNorm}`, d);
+            if (hId && hId !== '-') putSub(`hh:${hId}|${actNorm}`, d);
         });
 
-        filteredBeneficiaries.forEach(b => {
-            const rawAct = b.activity || (b.beneficiaryId && subMapById.get(b.beneficiaryId.toLowerCase().trim())?.activity) || (b.beneficiaryAdhaar && subMapByAdhaar.get(b.beneficiaryAdhaar.toLowerCase().trim())?.activity) || 'General Activity';
-            
-            const matchedKey = Object.keys(targetByActivityName).find(tName => matchActivityName(tName, rawAct)) || rawAct;
+        const findMatchedStatusForBeneficiary = (b: any, actName: string): StatusRecord | undefined => {
+            const actNorm = normKey(actName);
+            if (!actNorm) return undefined;
+            const adh = normKey(b.beneficiaryAdhaar || b.beneficiaryId);
+            const hh = normKey(b.hhId);
+            const benId = normKey(b.beneficiaryId);
 
-            if (!fullActivityMap[matchedKey]) {
-                fullActivityMap[matchedKey] = {
-                    activity: matchedKey,
+            // 1. Exact activity + Aadhaar / HH ID match
+            if (adh && adh !== '-') {
+                const hit = subByActAndId.get(`adh:${adh}|${actNorm}`) || subByActAndId.get(`id:${adh}|${actNorm}`);
+                if (hit) return hit;
+            }
+            if (hh && hh !== '-') {
+                const hit = subByActAndId.get(`hh:${hh}|${actNorm}`) || subByActAndId.get(`id:${hh}|${actNorm}`);
+                if (hit) return hit;
+            }
+            if (benId && benId !== '-') {
+                const hit = subByActAndId.get(`adh:${benId}|${actNorm}`) || subByActAndId.get(`id:${benId}|${actNorm}`) || subByActAndId.get(`hh:${benId}|${actNorm}`);
+                if (hit) return hit;
+            }
+
+            // 2. Fallback alias match (e.g. eco-farmpond vs farmpond) still scoped to the same beneficiary ID
+            const idTokens = [adh, hh, benId].filter(v => v && v !== '-');
+            if (idTokens.length === 0) return undefined;
+            let best: StatusRecord | undefined;
+            for (const d of data) {
+                if (!matchActivityName(actName, d.activity)) continue;
+                const dIds = [d.beneficiaryAdhaar, d.farmerId, d.hhId].map(normKey).filter(v => v && v !== '-');
+                if (idTokens.some(t => dIds.includes(t))) {
+                    if (!best || (!isCompletedStatus(best.status) && isCompletedStatus(d.status))) {
+                        best = d;
+                    }
+                }
+            }
+            return best;
+        };
+
+        const targetBeneficiaries = beneficiaries.length > 0 ? beneficiaries : data.map(d => ({
+            beneficiaryId: d.beneficiaryAdhaar !== '-' ? d.beneficiaryAdhaar : d.farmerId,
+            beneficiaryAdhaar: d.beneficiaryAdhaar,
+            hhId: d.hhId,
+            name: d.beneficiaryName,
+            activity: d.activity,
+            cluster: d.cluster,
+            gp: d.gp,
+            village: d.village,
+            benefitDate: d.benefitDate || d.date
+        }));
+
+        const q = searchQuery.trim().toLowerCase();
+        const filteredBeneficiaries = targetBeneficiaries.filter(b => {
+            const fy = normFY(getFinancialYear(b.benefitDate));
+            const matchesFY = selectedFY === 'ALL' || fy === selectedFY || (b.benefitDate || '').includes(selectedFY);
+            const matchesCluster = selectedCluster === 'ALL' || normKey(b.cluster) === normKey(selectedCluster);
+            const bActivity = b.activity || 'Unassigned';
+            const matchesActivity = selectedActivity === 'ALL' || normKey(bActivity) === normKey(selectedActivity) || matchActivityName(selectedActivity, bActivity);
+            const matchesSearch = !q ||
+                bActivity.toLowerCase().includes(q) ||
+                formatActivityLabel(bActivity).toLowerCase().includes(q) ||
+                String(b.name || '').toLowerCase().includes(q) ||
+                String(b.beneficiaryId || '').toLowerCase().includes(q) ||
+                String(b.beneficiaryAdhaar || '').toLowerCase().includes(q) ||
+                String(b.hhId || '').toLowerCase().includes(q) ||
+                String(b.village || '').toLowerCase().includes(q) ||
+                String(b.gp || '').toLowerCase().includes(q) ||
+                String(b.cluster || '').toLowerCase().includes(q);
+            return matchesFY && matchesCluster && matchesActivity && matchesSearch;
+        });
+
+        type DrilldownEntry = {
+            name: string;
+            beneficiaryId: string;
+            hhId: string;
+            cluster: string;
+            gp: string;
+            village: string;
+            activity: string;
+            displayName: string;
+            matchedStatus: 'Completed' | 'In Progress' | 'Not Submitted';
+            odkRecord?: StatusRecord;
+        };
+
+        type ActivitySummaryRow = {
+            activity: string;
+            displayName: string;
+            total: number;
+            completed: number;
+            pending: number;
+            inProgress: number;
+            notSubmitted: number;
+            completionPct: number;
+            target: number;
+            unit: string;
+            statusCounts: Record<string, number>;
+            records: DrilldownEntry[];
+        };
+
+        const fullActivityMap: Record<string, ActivitySummaryRow> = {};
+        const clusterMap: Record<string, {
+            cluster: string;
+            completed: number;
+            pending: number;
+            inProgress: number;
+            notSubmitted: number;
+            total: number;
+            completionPct: number;
+        }> = {};
+        const allMatchedRecords: DrilldownEntry[] = [];
+
+        const matchesSelectedStatus = (st: 'Completed' | 'In Progress' | 'Not Submitted'): boolean => {
+            if (selectedStatus === 'ALL') return true;
+            if (selectedStatus === 'Completed') return st === 'Completed';
+            if (selectedStatus === 'Pending') return st !== 'Completed';
+            if (selectedStatus === 'In Progress') return st === 'In Progress';
+            if (selectedStatus === 'Not Submitted') return st === 'Not Submitted';
+            return true;
+        };
+
+        filteredBeneficiaries.forEach(b => {
+            const actCode = String(b.activity || 'Unassigned').trim();
+            const mapKey = Object.keys(fullActivityMap).find(k => normKey(k) === normKey(actCode)) || actCode;
+
+            const matchedSub = findMatchedStatusForBeneficiary(b, mapKey);
+            let matchedStatus: 'Completed' | 'In Progress' | 'Not Submitted' = 'Not Submitted';
+            if (matchedSub) {
+                matchedStatus = isCompletedStatus(matchedSub.status) ? 'Completed' : 'In Progress';
+            }
+
+            if (!matchesSelectedStatus(matchedStatus)) return;
+
+            if (!fullActivityMap[mapKey]) {
+                const matchedTargetKey = Object.keys(targetByActivityName).find(tName => matchActivityName(tName, mapKey));
+                const tInfo = matchedTargetKey ? targetByActivityName[matchedTargetKey] : undefined;
+                fullActivityMap[mapKey] = {
+                    activity: mapKey,
+                    displayName: formatActivityLabel(mapKey),
+                    total: 0,
                     completed: 0,
                     pending: 0,
-                    total: 0,
-                    target: 0,
-                    unit: '',
-                    statusCounts: {}
+                    inProgress: 0,
+                    notSubmitted: 0,
+                    completionPct: 0,
+                    target: tInfo?.target || 0,
+                    unit: tInfo?.unit || '',
+                    statusCounts: {},
+                    records: []
                 };
             }
 
-            fullActivityMap[matchedKey].total += 1;
-
-            const sub = (b.beneficiaryId && subMapById.get(b.beneficiaryId.toLowerCase().trim())) ||
-                        (b.beneficiaryAdhaar && subMapByAdhaar.get(b.beneficiaryAdhaar.toLowerCase().trim()));
-            
-            const st = sub ? (sub.status || 'In Progress') : 'Not Started';
-            fullActivityMap[matchedKey].statusCounts[st] = (fullActivityMap[matchedKey].statusCounts[st] || 0) + 1;
-
-            if (st.toLowerCase().includes('complete') || st === 'Completed') {
-                fullActivityMap[matchedKey].completed += 1;
+            const row = fullActivityMap[mapKey];
+            row.total += 1;
+            if (matchedStatus === 'Completed') {
+                row.completed += 1;
+            } else if (matchedStatus === 'In Progress') {
+                row.inProgress += 1;
+                row.pending += 1;
             } else {
-                fullActivityMap[matchedKey].pending += 1;
+                row.notSubmitted += 1;
+                row.pending += 1;
+            }
+
+            row.statusCounts[matchedStatus] = (row.statusCounts[matchedStatus] || 0) + 1;
+            const entry: DrilldownEntry = {
+                name: b.name || matchedSub?.beneficiaryName || 'Beneficiary',
+                beneficiaryId: b.beneficiaryAdhaar || b.beneficiaryId || '-',
+                hhId: b.hhId || matchedSub?.hhId || '-',
+                cluster: b.cluster || matchedSub?.cluster || '-',
+                gp: b.gp || matchedSub?.gp || '-',
+                village: b.village || matchedSub?.village || '-',
+                activity: mapKey,
+                displayName: row.displayName,
+                matchedStatus,
+                odkRecord: matchedSub
+            };
+            row.records.push(entry);
+            allMatchedRecords.push(entry);
+
+            const cluster = b.cluster || 'Unknown';
+            if (!clusterMap[cluster]) {
+                clusterMap[cluster] = { cluster, completed: 0, pending: 0, inProgress: 0, notSubmitted: 0, total: 0, completionPct: 0 };
+            }
+            clusterMap[cluster].total += 1;
+            if (matchedStatus === 'Completed') {
+                clusterMap[cluster].completed += 1;
+            } else if (matchedStatus === 'In Progress') {
+                clusterMap[cluster].inProgress += 1;
+                clusterMap[cluster].pending += 1;
+            } else {
+                clusterMap[cluster].notSubmitted += 1;
+                clusterMap[cluster].pending += 1;
             }
         });
 
         const activitySummary = Object.values(fullActivityMap)
-            .filter(item => selectedActivity === 'ALL' || item.activity === selectedActivity || matchActivityName(selectedActivity, item.activity))
-            .sort((a, b) => (b.target || b.total) - (a.target || a.total));
+            .map(item => ({
+                ...item,
+                completionPct: item.total > 0 ? Math.round((item.completed / item.total) * 100) : 0
+            }))
+            .sort((a, b) => b.total - a.total);
 
         const activityChartData = activitySummary.map(item => ({
-            activity: item.activity.length > 25 ? item.activity.substring(0, 22) + '...' : item.activity,
+            activityCode: item.activity,
+            activity: item.displayName.length > 26 ? item.displayName.substring(0, 23) + '...' : item.displayName,
+            fullName: item.displayName,
             completed: item.completed,
             pending: item.pending,
+            inProgress: item.inProgress,
+            notSubmitted: item.notSubmitted,
+            completionPct: item.completionPct,
             target: item.target,
             unit: item.unit,
             total: item.total
         }));
 
-        const totalSubmissions = filteredBeneficiaries.length;
-        const totalCompleted = Object.values(fullActivityMap).reduce((acc, cur) => acc + cur.completed, 0);
-        const totalPending = totalSubmissions - totalCompleted;
+        const totalBeneficiaries = allMatchedRecords.length;
+        const totalCompleted = activitySummary.reduce((acc, cur) => acc + cur.completed, 0);
+        const totalInProgress = activitySummary.reduce((acc, cur) => acc + cur.inProgress, 0);
+        const totalNotSubmitted = activitySummary.reduce((acc, cur) => acc + cur.notSubmitted, 0);
+        const totalPending = Math.max(0, totalBeneficiaries - totalCompleted);
         const totalTargetSum = Object.values(targetByActivityName).reduce((a, b) => a + b.target, 0);
-        const overallProgressPct = totalTargetSum > 0 ? Math.min(100, Math.round((totalCompleted / totalTargetSum) * 100)) : 0;
+        const overallProgressPct = totalBeneficiaries > 0 ? Math.round((totalCompleted / totalBeneficiaries) * 100) : 0;
 
-        const clusterMap: Record<string, { cluster: string; completed: number; pending: number; total: number }> = {};
-        filteredBeneficiaries.forEach(b => {
-            const cluster = b.cluster || 'Unknown';
-            if (!clusterMap[cluster]) {
-                clusterMap[cluster] = { cluster, completed: 0, pending: 0, total: 0 };
-            }
-            clusterMap[cluster].total += 1;
-            const sub = (b.beneficiaryId && subMapById.get(b.beneficiaryId.toLowerCase().trim())) ||
-                        (b.beneficiaryAdhaar && subMapByAdhaar.get(b.beneficiaryAdhaar.toLowerCase().trim()));
-            const st = sub ? (sub.status || 'In Progress') : 'Not Started';
-            if (st.toLowerCase().includes('complete') || st === 'Completed') {
-                clusterMap[cluster].completed += 1;
-            } else {
-                clusterMap[cluster].pending += 1;
-            }
-        });
-        const clusterChartData = Object.values(clusterMap);
+        const clusterChartData = Object.values(clusterMap)
+            .map(c => ({
+                ...c,
+                completionPct: c.total > 0 ? Math.round((c.completed / c.total) * 100) : 0
+            }))
+            .sort((a, b) => a.cluster.localeCompare(b.cluster));
 
-        return { 
-            total: totalSubmissions, 
-            completed: totalCompleted, 
-            pending: totalPending, 
+        return {
+            total: totalBeneficiaries,
+            completed: totalCompleted,
+            pending: totalPending,
+            inProgress: totalInProgress,
+            notSubmitted: totalNotSubmitted,
+            odkSubmissionCount: filteredOdkSubmissions.length,
             totalTargetSum,
             overallProgressPct,
-            clusterChartData, 
-            activityChartData, 
-            activitySummary 
+            clusterChartData,
+            activityChartData,
+            activitySummary,
+            allMatchedRecords
         };
-    }, [beneficiaries, data, selectedFY, selectedCluster, selectedActivity, targetByActivityName]);
+    }, [beneficiaries, data, selectedFY, selectedCluster, selectedActivity, selectedStatus, searchQuery, targetByActivityName]);
 
-    const fySummary = useMemo(() => {
-        const fyMap: Record<string, { fy: string; beneficiaryCount: number; completedCount: number; totalCount: number }> = {};
-        beneficiaries.forEach(b => {
-            const fy = getFinancialYear(b.benefitDate);
-            if (!fyMap[fy]) {
-                fyMap[fy] = { fy, beneficiaryCount: 0, completedCount: 0, totalCount: 0 };
+    const downloadCsvFile = (filename: string, headers: string[], rows: (string | number | null | undefined)[][]) => {
+        const escapeCell = (val: string | number | null | undefined) => {
+            const s = val === null || val === undefined ? '' : String(val);
+            if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
+                return `"${s.replace(/"/g, '""')}"`;
             }
-            fyMap[fy].beneficiaryCount += 1;
-        });
-        data.forEach(d => {
-            const fy = d.financialYear || 'FY - 2025-26';
-            if (!fyMap[fy]) {
-                fyMap[fy] = { fy, beneficiaryCount: 0, completedCount: 0, totalCount: 0 };
-            }
-            fyMap[fy].totalCount += 1;
-            if (d.status.toLowerCase().includes('complete') || d.status === 'Completed') {
-                fyMap[fy].completedCount += 1;
-            }
-        });
-        return Object.values(fyMap).sort((a, b) => b.fy.localeCompare(a.fy));
-    }, [beneficiaries, data]);
+            return s;
+        };
+        const csvLines = [
+            headers.map(escapeCell).join(','),
+            ...rows.map(r => r.map(escapeCell).join(','))
+        ];
+        const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    };
 
-    const groupedByActivity = useMemo(() => {
-        const map: Record<string, StatusRecord[]> = {};
-        filteredData.forEach(d => {
-            if (!map[d.activity]) {
-                map[d.activity] = [];
-            }
-            map[d.activity].push(d);
+    const handleExportActivitySummaryCsv = () => {
+        const dateStamp = new Date().toISOString().slice(0, 10);
+        const headers = [
+            'Activity Code',
+            'Activity Name',
+            'Total Beneficiaries',
+            'Completed',
+            'Pending',
+            'In Progress',
+            'Not Submitted',
+            'Completion %'
+        ];
+        const visibleRows = stats.activitySummary.filter(item => {
+            const q = activitySummarySearch.trim().toLowerCase();
+            if (!q) return true;
+            return item.activity.toLowerCase().includes(q) || item.displayName.toLowerCase().includes(q);
         });
-        return map;
-    }, [filteredData]);
+        const rows: (string | number)[][] = visibleRows.map(item => [
+            item.activity,
+            item.displayName,
+            item.total,
+            item.completed,
+            item.pending,
+            item.inProgress,
+            item.notSubmitted,
+            `${item.completionPct}%`
+        ]);
+        const sumTotal = visibleRows.reduce((s, r) => s + r.total, 0);
+        const sumComp = visibleRows.reduce((s, r) => s + r.completed, 0);
+        const sumPend = visibleRows.reduce((s, r) => s + r.pending, 0);
+        const sumProg = visibleRows.reduce((s, r) => s + r.inProgress, 0);
+        const sumNotSub = visibleRows.reduce((s, r) => s + r.notSubmitted, 0);
+        rows.push([
+            'TOTAL',
+            `All Activities (${visibleRows.length})`,
+            sumTotal,
+            sumComp,
+            sumPend,
+            sumProg,
+            sumNotSub,
+            `${sumTotal > 0 ? Math.round((sumComp / sumTotal) * 100) : 0}%`
+        ]);
+        downloadCsvFile(`Activity_Status_Summary_${dateStamp}.csv`, headers, rows);
+    };
 
-    const toggleActivityAccordion = (activityName: string) => {
-        setExpandedActivities(prev => ({
-            ...prev,
-            [activityName]: !prev[activityName]
-        }));
+    const handleExportDetailedBeneficiariesCsv = () => {
+        const dateStamp = new Date().toISOString().slice(0, 10);
+        const headers = [
+            'Activity Code',
+            'Activity Name',
+            'Beneficiary Name',
+            'Beneficiary ID / Aadhaar',
+            'HH ID',
+            'Cluster',
+            'GP',
+            'Village',
+            'Activity Status',
+            'ODK Submitter',
+            'Benefitted Date',
+            'Reason (Not Completed)'
+        ];
+        const rows = stats.allMatchedRecords.map(r => [
+            r.activity,
+            r.displayName,
+            r.name,
+            r.beneficiaryId,
+            r.hhId,
+            r.cluster,
+            r.gp,
+            r.village,
+            r.matchedStatus,
+            r.odkRecord?.submitter || '',
+            r.odkRecord?.benefitDate || r.odkRecord?.date || '',
+            r.odkRecord?.reason || ''
+        ]);
+        downloadCsvFile(`Activity_Status_Beneficiaries_${dateStamp}.csv`, headers, rows);
+    };
+
+    const hasActiveOverviewFilters =
+        selectedFY !== 'ALL' ||
+        selectedCluster !== 'ALL' ||
+        selectedActivity !== 'ALL' ||
+        selectedStatus !== 'ALL' ||
+        searchQuery.trim() !== '' ||
+        activitySummarySearch.trim() !== '';
+
+    const resetOverviewFilters = () => {
+        setSelectedFY('ALL');
+        setSelectedCluster('ALL');
+        setSelectedActivity('ALL');
+        setSelectedStatus('ALL');
+        setSearchQuery('');
+        setActivitySummarySearch('');
+    };
+
+    const renderStatusChartTooltip = ({ active, payload, label }: any) => {
+        if (!active || !payload || !payload.length) return null;
+        const d = payload[0]?.payload;
+        if (!d) return null;
+        return (
+            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-3.5 shadow-lg text-xs space-y-2 min-w-[210px]">
+                <div className="font-bold text-gray-900 dark:text-white border-b border-gray-100 dark:border-gray-800 pb-1.5">
+                    {d.fullName || d.cluster || label}
+                </div>
+                <div className="space-y-1 font-mono tabular-nums">
+                    <div className="flex items-center justify-between gap-4">
+                        <span className="text-gray-500 dark:text-gray-400 font-sans">Total Beneficiaries</span>
+                        <span className="font-bold text-gray-900 dark:text-white">{d.total}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                        <span className="text-emerald-600 dark:text-emerald-400 font-sans font-medium">Completed</span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                            {d.completed} ({d.completionPct}%)
+                        </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                        <span className="text-amber-600 dark:text-amber-400 font-sans font-medium">Pending</span>
+                        <span className="font-bold text-amber-600 dark:text-amber-400">{d.pending}</span>
+                    </div>
+                    <div className="pt-1 border-t border-gray-100 dark:border-gray-800 text-[11px] text-gray-500 dark:text-gray-400 flex items-center justify-between gap-4">
+                        <span>{d.inProgress ?? 0} In Progress</span>
+                        <span>{d.notSubmitted ?? 0} Not Submitted</span>
+                    </div>
+                </div>
+            </div>
+        );
     };
 
     if (loading) {
@@ -1510,730 +1801,461 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
             {/* OVERVIEW CONTENT */}
             {activeTab === "overview" && (
                 <>
-
-{/* KPI Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 flex items-center gap-6">
-                    <div className="p-4 bg-indigo-50 dark:bg-indigo-900/30 rounded-2xl text-indigo-600">
-                        <Activity className="w-6 h-6" />
-                    </div>
-                    <div>
-                        <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Target ({selectedFY})</p>
-                        <h3 className="text-3xl font-black text-indigo-600 dark:text-indigo-400 tabular-nums">{stats.totalTargetSum}</h3>
-                    </div>
-                </div>
-
-                <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 flex items-center gap-6">
-                    <div className="p-4 bg-emerald-50 dark:bg-emerald-900/30 rounded-2xl text-emerald-600">
-                        <CheckCircle2 className="w-6 h-6" />
-                    </div>
-                    <div>
-                        <div className="flex items-center gap-2">
-                            <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Completed Status</p>
-                            {stats.totalTargetSum > 0 && (
-                                <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 rounded-full text-[9px] font-black">
-                                    {stats.overallProgressPct}%
-                                </span>
-                            )}
-                        </div>
-                        <h3 className="text-3xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">{stats.completed}</h3>
-                    </div>
-                </div>
-
-                <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 flex items-center gap-6">
-                    <div className="p-4 bg-amber-50 dark:bg-amber-900/30 rounded-2xl text-amber-600">
-                        <Calendar className="w-6 h-6" />
-                    </div>
-                    <div>
-                        <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">In Progress / Pending</p>
-                        <h3 className="text-3xl font-black text-amber-600 dark:text-amber-400 tabular-nums">{stats.pending}</h3>
-                    </div>
-                </div>
-
-                <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 flex items-center gap-6">
-                    <div className="p-4 bg-purple-50 dark:bg-purple-900/30 rounded-2xl text-purple-600">
-                        <Users className="w-6 h-6" />
-                    </div>
-                    <div>
-                        <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Total ODK Submissions</p>
-                        <h3 className="text-3xl font-black text-gray-900 dark:text-white tabular-nums">{stats.total}</h3>
-                    </div>
-                </div>
-            </div>
-
-            {/* Activity-Wise Beneficiary & Completion Summary (Filtered by Active FY) */}
-            <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 space-y-6">
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                    <div>
-                        <h3 className="text-lg font-black text-gray-900 dark:text-white uppercase tracking-tight">Activity-Wise Targets & Status Summary</h3>
-                        <p className="text-xs text-gray-500 font-medium">Activity targets vs completed achievements & progress for FY: <span className="font-bold text-indigo-600">{selectedFY}</span></p>
-                    </div>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {stats.activitySummary.map((item) => {
-                        const pct = item.target > 0 
-                            ? Math.min(100, Math.round((item.completed / item.target) * 100)) 
-                            : (item.total > 0 && item.completed > 0 ? 100 : 0);
-                        return (
-                            <div 
-                                key={item.activity} 
-                                onClick={() => { setSelectedActivity(item.activity); setActiveTab("eligible"); }} 
-                                className="p-6 rounded-2xl bg-gray-50 dark:bg-gray-900/50 border border-gray-100 dark:border-gray-700 space-y-3 cursor-pointer hover:border-indigo-500 hover:shadow-lg transition-all group" 
-                                title="Click to view eligible beneficiaries for this activity"
-                            >
-                                <div className="flex items-center justify-between gap-2">
-                                    <span className="text-xs font-black px-3 py-1 bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 rounded-xl uppercase tracking-wider truncate max-w-[170px]" title={item.activity}>
-                                        {item.activity}
-                                    </span>
-                                    <span className="text-[10px] font-black px-2 py-0.5 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-full">
-                                        Target: {item.target || 'N/A'} {item.unit}
-                                    </span>
+                    {/* Top Filter & Export Bar */}
+                    <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-3">
+                        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                            <div className="flex flex-wrap items-center gap-2.5 flex-1">
+                                <div className="relative w-full sm:w-64">
+                                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                                    <input
+                                        type="text"
+                                        placeholder="Search activity, name, ID, village..."
+                                        value={searchQuery}
+                                        onChange={(e) => setSearchQuery(e.target.value)}
+                                        className="w-full pl-10 pr-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-medium text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    />
                                 </div>
-                                <div className="space-y-1 pt-1 border-t border-gray-200/50 dark:border-gray-800">
-                                    <div className="flex justify-between items-center text-xs">
-                                        <span className="text-gray-500 font-bold uppercase">Target:</span>
-                                        <span className="font-black text-indigo-600 dark:text-indigo-400 tabular-nums text-sm">{item.target || item.total || 0} {item.unit}</span>
-                                    </div>
-                                    <div className="flex justify-between items-center text-xs">
-                                        <span className="text-gray-500 font-bold uppercase">Completed:</span>
-                                        <span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums text-sm">{item.completed}</span>
-                                    </div>
-                                    <div className="flex justify-between items-center text-xs">
-                                        <span className="text-gray-500 font-bold uppercase">In Progress:</span>
-                                        <span className="font-black text-amber-600 dark:text-amber-400 tabular-nums text-sm">{item.pending}</span>
-                                    </div>
+
+                                <div className="flex items-center gap-1.5">
+                                    <label className="text-xs font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">FY</label>
+                                    <select
+                                        value={selectedFY}
+                                        onChange={(e) => setSelectedFY(e.target.value)}
+                                        className="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 px-3 py-2 rounded-xl text-xs font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    >
+                                        {financialYearsList.map(fy => <option key={fy} value={fy}>{fy === 'ALL' ? 'All Years' : fy}</option>)}
+                                    </select>
                                 </div>
-                                <div className="space-y-1">
-                                    <div className="flex justify-between text-[10px] font-black uppercase text-gray-400">
-                                        <span>Achievement</span>
-                                        <span className="text-indigo-600 dark:text-indigo-400">{pct}%</span>
-                                    </div>
-                                    <div className="w-full bg-gray-200 dark:bg-gray-800 h-2.5 rounded-full overflow-hidden">
-                                        <div 
-                                            className={`h-full rounded-full transition-all ${pct >= 100 ? 'bg-emerald-500' : pct > 0 ? 'bg-indigo-600' : 'bg-gray-300'}`} 
-                                            style={{ width: `${pct}%` }}
-                                        />
-                                    </div>
+
+                                <div className="flex items-center gap-1.5">
+                                    <label className="text-xs font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">Cluster</label>
+                                    <select
+                                        value={selectedCluster}
+                                        onChange={(e) => setSelectedCluster(e.target.value)}
+                                        className="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 px-3 py-2 rounded-xl text-xs font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    >
+                                        {clustersList.map(c => <option key={c} value={c}>{c === 'ALL' ? 'All Clusters' : c}</option>)}
+                                    </select>
                                 </div>
+
+                                <div className="flex items-center gap-1.5">
+                                    <label className="text-xs font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">Activity</label>
+                                    <select
+                                        value={selectedActivity}
+                                        onChange={(e) => setSelectedActivity(e.target.value)}
+                                        className="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 px-3 py-2 rounded-xl text-xs font-semibold text-gray-900 dark:text-white max-w-[180px] truncate focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    >
+                                        {activitiesList.map(a => (
+                                            <option key={a} value={a}>
+                                                {a === 'ALL' ? 'All Activities' : formatActivityLabel(a)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div className="flex items-center gap-1.5">
+                                    <label className="text-xs font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">Status</label>
+                                    <select
+                                        value={selectedStatus}
+                                        onChange={(e) => setSelectedStatus(e.target.value)}
+                                        className="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 px-3 py-2 rounded-xl text-xs font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    >
+                                        {statusesList.map(s => <option key={s} value={s}>{s === 'ALL' ? 'All Statuses' : s}</option>)}
+                                    </select>
+                                </div>
+
+                                {hasActiveOverviewFilters && (
+                                    <button
+                                        type="button"
+                                        onClick={resetOverviewFilters}
+                                        className="px-3 py-2 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white bg-gray-100 dark:bg-gray-700/70 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                                    >
+                                        <RotateCcw className="w-3.5 h-3.5" />
+                                        Reset
+                                    </button>
+                                )}
                             </div>
-                        );
-                    })}
-                </div>
-            </div>
 
-            {/* Filter & Controls */}
-            <div className="flex flex-col lg:flex-row gap-4 items-center justify-between bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm">
-                <div className="relative w-full lg:w-64">
-                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                    <input 
-                        type="text"
-                        placeholder="Search activity, Ben ID, Aadhaar, village..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        className="w-full pl-12 pr-4 py-2.5 bg-gray-50 dark:bg-gray-900/50 border-none rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none"
-                    />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
-                    <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-black uppercase text-gray-400">Financial Year:</span>
-                        <select 
-                            value={selectedFY} 
-                            onChange={(e) => setSelectedFY(e.target.value)}
-                            className="bg-gray-50 dark:bg-gray-900 px-3 py-2 rounded-xl text-xs font-bold border-none"
-                        >
-                            {financialYearsList.map(fy => <option key={fy} value={fy}>{fy}</option>)}
-                        </select>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-black uppercase text-gray-400">Cluster:</span>
-                        <select 
-                            value={selectedCluster} 
-                            onChange={(e) => setSelectedCluster(e.target.value)}
-                            className="bg-gray-50 dark:bg-gray-900 px-3 py-2 rounded-xl text-xs font-bold border-none"
-                        >
-                            {clustersList.map(c => <option key={c} value={c}>{c}</option>)}
-                        </select>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-black uppercase text-gray-400">Activity:</span>
-                        <select 
-                            value={selectedActivity} 
-                            onChange={(e) => setSelectedActivity(e.target.value)}
-                            className="bg-gray-50 dark:bg-gray-900 px-3 py-2 rounded-xl text-xs font-bold border-none max-w-[140px] truncate"
-                        >
-                            {activitiesList.map(a => <option key={a} value={a}>{a}</option>)}
-                        </select>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-black uppercase text-gray-400">Status:</span>
-                        <select 
-                            value={selectedStatus} 
-                            onChange={(e) => setSelectedStatus(e.target.value)}
-                            className="bg-gray-50 dark:bg-gray-900 px-3 py-2 rounded-xl text-xs font-bold border-none"
-                        >
-                            {statusesList.map(s => <option key={s} value={s}>{s}</option>)}
-                        </select>
-                    </div>
-
-                    <div className="flex items-center gap-1 p-1 bg-gray-50 dark:bg-gray-900/50 rounded-xl ml-auto">
-                        {(['grid', 'table', 'gallery'] as const).map((mode) => (
-                            <button 
-                                key={mode}
-                                onClick={() => setViewMode(mode)}
-                                className={`p-2 rounded-lg transition-all ${viewMode === mode ? 'bg-white dark:bg-gray-800 shadow-sm text-indigo-600' : 'text-gray-400 hover:text-gray-600'}`}
-                                title={`${mode.charAt(0).toUpperCase() + mode.slice(1)} View`}
-                            >
-                                {mode === 'grid' && <LayoutGrid className="w-4 h-4" />}
-                                {mode === 'table' && <List className="w-4 h-4" />}
-                                {mode === 'gallery' && <ImageIcon className="w-4 h-4" />}
-                            </button>
-                        ))}
-                    </div>
-                </div>
-            </div>
-
-            {/* Charts Section with Filter Indicator */}
-            <div className="space-y-4">
-                <div className="flex items-center justify-between px-2">
-                    <div className="flex items-center gap-2 text-xs font-black text-gray-400 uppercase tracking-widest">
-                        <Filter size={14} className="text-indigo-600" />
-                        Charts Filtered by Active Selection (FY: {selectedFY}, Cluster: {selectedCluster}, Activity: {selectedActivity}, Status: {selectedStatus})
-                    </div>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-                    <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 space-y-6">
-                        <div>
-                            <h3 className="text-xl font-black text-gray-900 dark:text-white uppercase tracking-tight">Cluster-wise Status Distribution</h3>
-                            <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">Completed vs In Progress by Cluster</p>
+                            <div className="flex items-center gap-2 shrink-0 pt-2 xl:pt-0 border-t xl:border-t-0 border-gray-100 dark:border-gray-700">
+                                <button
+                                    type="button"
+                                    onClick={handleExportActivitySummaryCsv}
+                                    disabled={stats.activitySummary.length === 0}
+                                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                                    title="Download Activity-Wise Summary counts as CSV"
+                                >
+                                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                                    Export Summary CSV
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleExportDetailedBeneficiariesCsv}
+                                    disabled={stats.allMatchedRecords.length === 0}
+                                    className="px-3.5 py-2 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-700/60 disabled:opacity-50 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                                    title="Download full beneficiary-level Activity Status list as CSV"
+                                >
+                                    <Download className="w-3.5 h-3.5" />
+                                    Export Detailed CSV
+                                </button>
+                            </div>
                         </div>
-                        <div className="h-80 w-full">
-                            <ResponsiveContainer width="100%" height="100%">
-                                <BarChart data={stats.clusterChartData}>
-                                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                                    <XAxis dataKey="cluster" tick={{ fontSize: 10 }} />
-                                    <YAxis tick={{ fontSize: 10 }} />
-                                    <Tooltip />
-                                    <Legend />
-                                    <Bar dataKey="completed" name="Completed" fill="#10B981" radius={[8, 8, 0, 0]} />
-                                    <Bar dataKey="pending" name="In Progress" fill="#F59E0B" radius={[8, 8, 0, 0]} />
-                                </BarChart>
-                            </ResponsiveContainer>
-                        </div>
-                    </div>
 
-                    <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 space-y-6">
-                        <div>
-                            <h3 className="text-xl font-black text-gray-900 dark:text-white uppercase tracking-tight">Activity-wise Breakdown</h3>
-                            <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">Top Activities Status</p>
-                        </div>
-                        <div className="h-80 w-full">
-                            <ResponsiveContainer width="100%" height="100%">
-                                <BarChart data={stats.activityChartData} layout="vertical">
-                                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                                    <XAxis type="number" tick={{ fontSize: 10 }} />
-                                    <YAxis dataKey="activity" type="category" width={110} tick={{ fontSize: 9 }} />
-                                    <Tooltip />
-                                    <Legend />
-                                    <Bar dataKey="completed" name="Completed" fill="#6366F1" radius={[0, 8, 8, 0]} />
-                                    <Bar dataKey="pending" name="In Progress" fill="#EC4899" radius={[0, 8, 8, 0]} />
-                                </BarChart>
-                            </ResponsiveContainer>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            {/* Content Area: Activity-wise Accordions with Lazy-loaded Photos */}
-            {filteredData.length === 0 ? (
-                <div className="bg-white dark:bg-gray-800 p-16 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 text-center space-y-6">
-                    <div className="w-20 h-20 bg-gray-50 dark:bg-gray-900 rounded-full flex items-center justify-center mx-auto text-gray-300">
-                        <Activity className="w-10 h-10" />
-                    </div>
-                    <div className="space-y-2">
-                        <h3 className="text-xl font-black text-gray-900 dark:text-white uppercase tracking-tight">No Activity Status Records Found</h3>
-                        <p className="text-sm font-medium text-gray-500 max-w-xs mx-auto">
-                            No records match your current search or filter criteria.
-                        </p>
-                    </div>
-                </div>
-            ) : viewMode === 'gallery' ? (
-                <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700">
-                    <div className="mb-8 flex items-center justify-between">
-                        <div>
-                            <h3 className="text-xl font-black text-gray-900 dark:text-white uppercase tracking-tight">Field Photo Documentation (All Activities)</h3>
-                            <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">Individual and site-wise images linked via Beneficiary ID & Aadhaar</p>
-                        </div>
-                        <div className="px-4 py-2 bg-indigo-50 dark:bg-indigo-900/20 rounded-full">
-                            <span className="text-[10px] font-black text-indigo-600 uppercase tracking-widest">
-                                {filteredData.filter(d => d.photo).length} photos found
+                        <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+                            <Filter className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                            <span>
+                                Active filters: {selectedFY === 'ALL' ? 'All Years' : selectedFY} · {selectedCluster === 'ALL' ? 'All Clusters' : selectedCluster} · {selectedActivity === 'ALL' ? 'All Activities' : formatActivityLabel(selectedActivity)} · {selectedStatus === 'ALL' ? 'All Statuses' : selectedStatus}
                             </span>
                         </div>
                     </div>
-                    <PhotoGallery 
-                        images={filteredData
-                            .filter(d => d.photo)
-                            .map(d => ({
-                                url: d.photo,
-                                topic: `${d.activity} (${d.financialYear})`,
-                                participants: 1,
-                                description: `${d.cluster} · ${d.village} (${d.gp}) · Ben ID: ${d.farmerId} · Aadhaar: ${d.beneficiaryAdhaar} · ${d.beneficiaryName} (${d.gender}, ${d.age}y) · Head: ${d.hhHeadName} · Benefitted Date: ${d.benefitDate ? new Date(d.benefitDate).toLocaleDateString() : '-'} · Phone: ${d.phoneNumber} · ${d.status}${d.reason ? ` - Reason: ${d.reason}` : ''} · By: ${d.submitter}`
-                            }))
-                        } 
-                    />
-                </div>
-            ) : (
-                <div className="space-y-6">
-                    {Object.entries<StatusRecord[]>(groupedByActivity).map(([activityName, records]) => {
-                        const isExpanded = !!expandedActivities[activityName];
-                        const completedCount = records.filter(r => r.status === 'Completed').length;
-                        const pendingCount = records.length - completedCount;
-                        const photoCount = records.filter(r => r.photo).length;
 
-                        return (
-                            <div key={activityName} className="bg-white dark:bg-gray-800 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden transition-all">
-                                <div 
-                                    onClick={() => toggleActivityAccordion(activityName)}
-                                    className="p-6 sm:p-8 flex items-center justify-between cursor-pointer hover:bg-gray-50/50 dark:hover:bg-gray-900/30 transition-colors"
-                                >
-                                    <div className="flex items-center gap-4 flex-1 min-w-0 pr-4">
-                                        <div className="p-3 bg-indigo-50 dark:bg-indigo-900/30 rounded-2xl text-indigo-600 flex-shrink-0">
-                                            <Activity className="w-6 h-6" />
-                                        </div>
-                                        <div className="min-w-0 flex-1">
-                                            <div className="flex items-center gap-3 flex-wrap">
-                                                <h3 className="text-lg sm:text-xl font-black text-gray-900 dark:text-white uppercase tracking-tight truncate">
-                                                    {activityName}
-                                                </h3>
-                                                <span className="px-3 py-1 bg-gray-100 dark:bg-gray-700 rounded-full text-[10px] font-black text-gray-600 dark:text-gray-300 uppercase tracking-widest">
-                                                    {records.length} Submissions
-                                                </span>
-                                            </div>
-                                            <div className="flex items-center gap-4 mt-2 text-xs font-bold text-gray-500 flex-wrap">
-                                                <span className="flex items-center gap-1.5 text-emerald-600">
-                                                    <span className="w-2 h-2 rounded-full bg-emerald-600" />
-                                                    {completedCount} Completed
-                                                </span>
-                                                <span className="flex items-center gap-1.5 text-amber-600">
-                                                    <span className="w-2 h-2 rounded-full bg-amber-600" />
-                                                    {pendingCount} In Progress
-                                                </span>
-                                                {photoCount > 0 && (
-                                                    <span className="flex items-center gap-1 text-indigo-600">
-                                                        <ImageIcon className="w-3.5 h-3.5" />
-                                                        {photoCount} Photos
-                                                    </span>
-                                                )}
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center gap-3">
-                                        <span className="text-xs font-black text-indigo-600 uppercase tracking-wider hidden sm:inline">
-                                            {isExpanded ? 'Collapse' : 'Expand & Load Photos'}
-                                        </span>
-                                        <div className="p-2 bg-gray-50 dark:bg-gray-900 rounded-xl text-gray-500">
-                                            {isExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-                                        </div>
-                                    </div>
+                    {/* KPI Cards */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                        <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-200 dark:border-gray-700 flex items-center gap-5">
+                            <div className="p-3.5 bg-indigo-50 dark:bg-indigo-900/30 rounded-xl text-indigo-600 dark:text-indigo-400">
+                                <Users className="w-6 h-6" />
+                            </div>
+                            <div className="min-w-0">
+                                <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">Total Beneficiaries</p>
+                                <h3 className="text-3xl font-bold text-gray-900 dark:text-white font-mono tabular-nums mt-0.5">{stats.total}</h3>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate">Across {stats.activitySummary.length} activities</p>
+                            </div>
+                        </div>
+
+                        <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-200 dark:border-gray-700 flex items-center gap-5">
+                            <div className="p-3.5 bg-emerald-50 dark:bg-emerald-900/30 rounded-xl text-emerald-600 dark:text-emerald-400">
+                                <CheckCircle2 className="w-6 h-6" />
+                            </div>
+                            <div className="min-w-0">
+                                <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">Completed</p>
+                                <div className="flex items-baseline gap-2 mt-0.5">
+                                    <h3 className="text-3xl font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">{stats.completed}</h3>
+                                    <span className="text-xs font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-300">
+                                        {stats.overallProgressPct}%
+                                    </span>
                                 </div>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate">Matched from Activity Status</p>
+                            </div>
+                        </div>
 
-                                {isExpanded && (
-                                    <div className="p-6 sm:p-8 pt-0 border-t border-gray-100 dark:border-gray-700 bg-gray-50/30 dark:bg-gray-900/10 space-y-6">
-                                        <div className="pt-6 space-y-4">
-                                            {selectedCompletedIds.size > 0 && (
-                                                <div className="p-4 bg-indigo-50/90 dark:bg-indigo-950/50 rounded-2xl border border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-3 animate-fade-in shadow-sm">
-                                                    <div className="flex items-center gap-2">
-                                                        <FileText className="text-indigo-600" size={18} />
-                                                        <span className="text-xs font-black uppercase text-gray-800 dark:text-white">
-                                                            {selectedCompletedIds.size} Completed Beneficiar{selectedCompletedIds.size === 1 ? 'y' : 'ies'} Selected
+                        <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-200 dark:border-gray-700 flex items-center gap-5">
+                            <div className="p-3.5 bg-amber-50 dark:bg-amber-900/30 rounded-xl text-amber-600 dark:text-amber-400">
+                                <Calendar className="w-6 h-6" />
+                            </div>
+                            <div className="min-w-0">
+                                <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">Pending</p>
+                                <h3 className="text-3xl font-bold text-amber-600 dark:text-amber-400 font-mono tabular-nums mt-0.5">{stats.pending}</h3>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 font-mono tabular-nums truncate">
+                                    {stats.inProgress} In Progress · {stats.notSubmitted} Not Submitted
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-200 dark:border-gray-700 flex items-center gap-5">
+                            <div className="p-3.5 bg-slate-100 dark:bg-slate-800 rounded-xl text-slate-700 dark:text-slate-300">
+                                <Activity className="w-6 h-6" />
+                            </div>
+                            <div className="min-w-0">
+                                <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">ODK Status Submissions</p>
+                                <h3 className="text-3xl font-bold text-gray-900 dark:text-white font-mono tabular-nums mt-0.5">{stats.odkSubmissionCount}</h3>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate">Live submissions loaded</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Bar Charts: Activity-Wise & Cluster-Wise Beneficiary Status */}
+                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+                        <div className="xl:col-span-7 bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-4">
+                            <div>
+                                <h3 className="text-lg font-bold text-gray-900 dark:text-white tracking-tight">
+                                    Activity-Wise Completed vs Pending Beneficiaries
+                                </h3>
+                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                                    Stacked total equals registered beneficiaries from Beneficiary Data · Click any bar to view its beneficiary list
+                                </p>
+                            </div>
+                            {stats.activityChartData.length === 0 ? (
+                                <div className="h-72 flex items-center justify-center text-sm text-gray-500 dark:text-gray-400">
+                                    No activity records match the active filters.
+                                </div>
+                            ) : (
+                                <div
+                                    className="w-full"
+                                    style={{ height: `${Math.max(360, stats.activityChartData.length * 40)}px` }}
+                                >
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <BarChart
+                                            data={stats.activityChartData}
+                                            layout="vertical"
+                                            margin={{ top: 8, right: 24, left: 8, bottom: 8 }}
+                                        >
+                                            <CartesianGrid strokeDasharray="3 3" opacity={0.18} horizontal={false} />
+                                            <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
+                                            <YAxis
+                                                dataKey="activity"
+                                                type="category"
+                                                width={165}
+                                                tick={{ fontSize: 11 }}
+                                            />
+                                            <Tooltip content={renderStatusChartTooltip} cursor={{ fill: 'rgba(99, 102, 241, 0.08)' }} />
+                                            <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+                                            <Bar
+                                                dataKey="completed"
+                                                name="Completed"
+                                                stackId="status"
+                                                fill="#10B981"
+                                                barSize={22}
+                                                className="cursor-pointer"
+                                                onClick={(barData: any) => {
+                                                    if (barData?.activityCode) {
+                                                        setSelectedActivityDrilldown(barData.activityCode);
+                                                        setDrilldownStatusFilter('COMPLETED');
+                                                        setDrilldownSearch('');
+                                                    }
+                                                }}
+                                            />
+                                            <Bar
+                                                dataKey="pending"
+                                                name="Pending"
+                                                stackId="status"
+                                                fill="#F59E0B"
+                                                radius={[0, 6, 6, 0]}
+                                                barSize={22}
+                                                className="cursor-pointer"
+                                                onClick={(barData: any) => {
+                                                    if (barData?.activityCode) {
+                                                        setSelectedActivityDrilldown(barData.activityCode);
+                                                        setDrilldownStatusFilter('PENDING');
+                                                        setDrilldownSearch('');
+                                                    }
+                                                }}
+                                            />
+                                        </BarChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="xl:col-span-5 bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-4 flex flex-col">
+                            <div>
+                                <h3 className="text-lg font-bold text-gray-900 dark:text-white tracking-tight">
+                                    Cluster-Wise Status Distribution
+                                </h3>
+                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                                    Completed vs Pending beneficiaries by Cluster (Total = Completed + Pending)
+                                </p>
+                            </div>
+                            {stats.clusterChartData.length === 0 ? (
+                                <div className="flex-1 min-h-[320px] flex items-center justify-center text-sm text-gray-500 dark:text-gray-400">
+                                    No cluster records match the active filters.
+                                </div>
+                            ) : (
+                                <div className="flex-1 min-h-[360px] w-full">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <BarChart
+                                            data={stats.clusterChartData}
+                                            margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
+                                        >
+                                            <CartesianGrid strokeDasharray="3 3" opacity={0.18} vertical={false} />
+                                            <XAxis dataKey="cluster" tick={{ fontSize: 11 }} />
+                                            <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+                                            <Tooltip content={renderStatusChartTooltip} cursor={{ fill: 'rgba(99, 102, 241, 0.08)' }} />
+                                            <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+                                            <Bar
+                                                dataKey="completed"
+                                                name="Completed"
+                                                stackId="clusterStatus"
+                                                fill="#10B981"
+                                                barSize={36}
+                                            />
+                                            <Bar
+                                                dataKey="pending"
+                                                name="Pending"
+                                                stackId="clusterStatus"
+                                                fill="#F59E0B"
+                                                radius={[6, 6, 0, 0]}
+                                                barSize={36}
+                                            />
+                                        </BarChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* Activity-Wise Beneficiary Data vs Activity Status Summary Table */}
+                    <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 overflow-hidden">
+                        <div className="p-6 border-b border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div>
+                                <h3 className="text-lg font-bold text-gray-900 dark:text-white tracking-tight">
+                                    Activity-Wise Beneficiary &amp; Status Summary
+                                </h3>
+                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                                    Registered beneficiaries from Beneficiary Data matched against ODK Activity Status by Beneficiary ID / HH ID &amp; Activity ({selectedFY === 'ALL' ? 'All Years' : selectedFY})
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2.5 w-full sm:w-auto">
+                                <div className="relative flex-1 sm:w-56">
+                                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                                    <input
+                                        type="text"
+                                        value={activitySummarySearch}
+                                        onChange={(e) => setActivitySummarySearch(e.target.value)}
+                                        placeholder="Filter table activity..."
+                                        className="w-full pl-10 pr-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    />
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={handleExportActivitySummaryCsv}
+                                    disabled={stats.activitySummary.length === 0}
+                                    className="px-3.5 py-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50 text-gray-800 dark:text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                                >
+                                    <Download className="w-3.5 h-3.5" />
+                                    Export CSV
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left border-collapse">
+                                <thead>
+                                    <tr className="border-b border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/50 text-xs font-semibold text-gray-600 dark:text-gray-300">
+                                        <th className="py-3.5 px-6">Activity</th>
+                                        <th className="py-3.5 px-4 text-right">Total Beneficiaries</th>
+                                        <th className="py-3.5 px-4 text-right">Completed</th>
+                                        <th className="py-3.5 px-4 text-right">Pending</th>
+                                        <th className="py-3.5 px-4 text-right hidden md:table-cell">Pending Breakdown</th>
+                                        <th className="py-3.5 px-5 w-44">Completion</th>
+                                        <th className="py-3.5 px-6 text-right">Details</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100 dark:divide-gray-700/70 text-sm">
+                                    {stats.activitySummary
+                                        .filter(item => {
+                                            const q = activitySummarySearch.trim().toLowerCase();
+                                            if (!q) return true;
+                                            return item.activity.toLowerCase().includes(q) || item.displayName.toLowerCase().includes(q);
+                                        })
+                                        .map((item) => (
+                                            <tr
+                                                key={item.activity}
+                                                className="hover:bg-gray-50/80 dark:hover:bg-gray-900/40 transition-colors"
+                                            >
+                                                <td className="py-3.5 px-6">
+                                                    <div className="font-semibold text-gray-900 dark:text-white">{item.displayName}</div>
+                                                    {item.displayName !== item.activity && (
+                                                        <div className="text-xs text-gray-500 dark:text-gray-400 font-mono">{item.activity}</div>
+                                                    )}
+                                                </td>
+                                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-gray-900 dark:text-white">
+                                                    {item.total}
+                                                </td>
+                                                <td className="py-3.5 px-4 text-right">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setSelectedActivityDrilldown(item.activity);
+                                                            setDrilldownStatusFilter('COMPLETED');
+                                                            setDrilldownSearch('');
+                                                        }}
+                                                        className="font-mono tabular-nums font-bold text-emerald-600 dark:text-emerald-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded px-1"
+                                                        title={`View ${item.completed} completed beneficiaries`}
+                                                    >
+                                                        {item.completed}
+                                                    </button>
+                                                </td>
+                                                <td className="py-3.5 px-4 text-right">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setSelectedActivityDrilldown(item.activity);
+                                                            setDrilldownStatusFilter('PENDING');
+                                                            setDrilldownSearch('');
+                                                        }}
+                                                        className="font-mono tabular-nums font-bold text-amber-600 dark:text-amber-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded px-1"
+                                                        title={`View ${item.pending} pending beneficiaries`}
+                                                    >
+                                                        {item.pending}
+                                                    </button>
+                                                </td>
+                                                <td className="py-3.5 px-4 text-right text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums hidden md:table-cell whitespace-nowrap">
+                                                    {item.inProgress} In Progress · {item.notSubmitted} Not Submitted
+                                                </td>
+                                                <td className="py-3.5 px-5">
+                                                    <div className="flex items-center gap-3">
+                                                        <div className="flex-1 bg-gray-200 dark:bg-gray-700 h-2 rounded-full overflow-hidden">
+                                                            <div
+                                                                className={`h-full rounded-full ${item.completionPct >= 100 ? 'bg-emerald-600' : item.completionPct > 0 ? 'bg-indigo-600' : 'bg-gray-300 dark:bg-gray-600'}`}
+                                                                style={{ width: `${Math.min(100, item.completionPct)}%` }}
+                                                            />
+                                                        </div>
+                                                        <span className="text-xs font-mono tabular-nums font-semibold text-gray-700 dark:text-gray-300 w-9 text-right">
+                                                            {item.completionPct}%
                                                         </span>
                                                     </div>
-                                                    <div className="flex items-center gap-2 flex-wrap">
-                                                        <button
-                                                            onClick={() => {
-                                                                const selectedRecords = data.filter(d => selectedCompletedIds.has(d.id));
-                                                                const selectedItems = selectedRecords.map(r => ({
-                                                                    acknowledgement_number: `P1198-BHM-2026-${Math.abs(String(r.farmerId || r.hhId || '0').split('').reduce((a,c)=>((a<<5)-a)+c.charCodeAt(0),0)).toString().substring(0,6)}`,
-                                                                    beneficiary_name: r.beneficiaryName,
-                                                                    beneficiary_id: r.farmerId || r.hhId,
-                                                                    farmerId: r.farmerId,
-                                                                    hhId: r.hhId,
-                                                                    village: r.village,
-                                                                    gp: r.gp,
-                                                                    cluster: r.cluster,
-                                                                    activity_name: r.activity,
-                                                                    created_at: r.benefitDate || new Date().toISOString(),
-                                                                    materials: materialsMap.get(r.farmerId?.toLowerCase().trim()) || materialsMap.get(r.hhId?.toLowerCase().trim())
-                                                                }));
-                                                                handleBatchDownload(selectedItems, 'combined');
-                                                            }}
-                                                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase transition-all shadow-md flex items-center gap-1.5"
-                                                            title="Download all selected letters in one multi-page PDF"
-                                                        >
-                                                            <Download size={13} /> Combined PDF ({selectedCompletedIds.size})
-                                                        </button>
-                                                        <button
-                                                            onClick={() => {
-                                                                const selectedRecords = data.filter(d => selectedCompletedIds.has(d.id));
-                                                                const selectedItems = selectedRecords.map(r => ({
-                                                                    acknowledgement_number: `P1198-BHM-2026-${Math.abs(String(r.farmerId || r.hhId || '0').split('').reduce((a,c)=>((a<<5)-a)+c.charCodeAt(0),0)).toString().substring(0,6)}`,
-                                                                    beneficiary_name: r.beneficiaryName,
-                                                                    beneficiary_id: r.farmerId || r.hhId,
-                                                                    farmerId: r.farmerId,
-                                                                    hhId: r.hhId,
-                                                                    village: r.village,
-                                                                    gp: r.gp,
-                                                                    cluster: r.cluster,
-                                                                    activity_name: r.activity,
-                                                                    created_at: r.benefitDate || new Date().toISOString(),
-                                                                    materials: materialsMap.get(r.farmerId?.toLowerCase().trim()) || materialsMap.get(r.hhId?.toLowerCase().trim())
-                                                                }));
-                                                                handleBatchDownload(selectedItems, 'zip');
-                                                            }}
-                                                            className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold uppercase transition-all shadow-md flex items-center gap-1.5"
-                                                            title="Download all selected letters as individual PDFs in a ZIP archive"
-                                                        >
-                                                            <Archive size={13} /> ZIP ({selectedCompletedIds.size})
-                                                        </button>
-                                                        <button
-                                                            onClick={() => {
-                                                                const selectedRecords = data.filter(d => selectedCompletedIds.has(d.id));
-                                                                const selectedItems = selectedRecords.map(r => ({
-                                                                    acknowledgement_number: `P1198-BHM-2026-${Math.abs(String(r.farmerId || r.hhId || '0').split('').reduce((a,c)=>((a<<5)-a)+c.charCodeAt(0),0)).toString().substring(0,6)}`,
-                                                                    beneficiary_name: r.beneficiaryName,
-                                                                    beneficiary_id: r.farmerId || r.hhId,
-                                                                    farmerId: r.farmerId,
-                                                                    hhId: r.hhId,
-                                                                    village: r.village,
-                                                                    gp: r.gp,
-                                                                    cluster: r.cluster,
-                                                                    activity_name: r.activity,
-                                                                    created_at: r.benefitDate || new Date().toISOString(),
-                                                                    materials: materialsMap.get(r.farmerId?.toLowerCase().trim()) || materialsMap.get(r.hhId?.toLowerCase().trim())
-                                                                }));
-                                                                handleBatchDownload(selectedItems, 'print');
-                                                            }}
-                                                            className="px-3.5 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 text-gray-800 dark:text-white rounded-xl text-xs font-bold uppercase transition-all flex items-center gap-1.5"
-                                                            title="Print all selected letters"
-                                                        >
-                                                            <Printer size={13} /> Print ({selectedCompletedIds.size})
-                                                        </button>
-                                                        <button
-                                                            onClick={() => setSelectedCompletedIds(new Set())}
-                                                            className="px-3 py-2 text-xs font-bold text-gray-400 hover:text-red-500 uppercase transition-colors"
-                                                        >
-                                                            Clear
-                                                        </button>
+                                                </td>
+                                                <td className="py-3.5 px-6 text-right">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setSelectedActivityDrilldown(item.activity);
+                                                            setDrilldownStatusFilter('ALL');
+                                                            setDrilldownSearch('');
+                                                        }}
+                                                        className="px-3 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 rounded-lg transition-colors whitespace-nowrap"
+                                                    >
+                                                        View List
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    {stats.activitySummary.length === 0 && (
+                                        <tr>
+                                            <td colSpan={7} className="py-10 text-center text-sm text-gray-500 dark:text-gray-400">
+                                                No beneficiary activity records match the active filters.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                                {stats.activitySummary.length > 0 && (
+                                    <tfoot>
+                                        <tr className="border-t-2 border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/60 text-sm font-bold">
+                                            <td className="py-3.5 px-6 text-gray-900 dark:text-white">
+                                                Total ({stats.activitySummary.length} Activities)
+                                            </td>
+                                            <td className="py-3.5 px-4 text-right font-mono tabular-nums text-gray-900 dark:text-white">
+                                                {stats.total}
+                                            </td>
+                                            <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                                                {stats.completed}
+                                            </td>
+                                            <td className="py-3.5 px-4 text-right font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                                                {stats.pending}
+                                            </td>
+                                            <td className="py-3.5 px-4 text-right text-xs font-mono tabular-nums text-gray-600 dark:text-gray-300 hidden md:table-cell whitespace-nowrap">
+                                                {stats.inProgress} In Progress · {stats.notSubmitted} Not Submitted
+                                            </td>
+                                            <td className="py-3.5 px-5">
+                                                <div className="flex items-center gap-3">
+                                                    <div className="flex-1 bg-gray-200 dark:bg-gray-700 h-2 rounded-full overflow-hidden">
+                                                        <div
+                                                            className="h-full rounded-full bg-emerald-600"
+                                                            style={{ width: `${Math.min(100, stats.overallProgressPct)}%` }}
+                                                        />
                                                     </div>
+                                                    <span className="text-xs font-mono tabular-nums text-gray-900 dark:text-white w-9 text-right">
+                                                        {stats.overallProgressPct}%
+                                                    </span>
                                                 </div>
-                                            )}
-
-                                            {viewMode === 'grid' ? (
-                                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                                                    {records.map((record) => (
-                                                        <div key={record.id} className="bg-white dark:bg-gray-800 rounded-2xl overflow-hidden shadow-sm border border-gray-100 dark:border-gray-700 hover:shadow-md transition-all group flex flex-col relative">
-                                                            {record.status === 'Completed' && (
-                                                                <div className="absolute top-3 left-3 z-20">
-                                                                    <input 
-                                                                        type="checkbox"
-                                                                        checked={selectedCompletedIds.has(record.id)}
-                                                                        onChange={(e) => {
-                                                                            e.stopPropagation();
-                                                                            const next = new Set(selectedCompletedIds);
-                                                                            if (next.has(record.id)) next.delete(record.id);
-                                                                            else next.add(record.id);
-                                                                            setSelectedCompletedIds(next);
-                                                                        }}
-                                                                        className="w-5 h-5 rounded-md border-gray-300 text-indigo-600 focus:ring-indigo-500 bg-white/90 shadow-md cursor-pointer"
-                                                                        title="Select beneficiary for batch letter download"
-                                                                    />
-                                                                </div>
-                                                            )}
-                                                            <div 
-                                                                className="relative h-48 overflow-hidden bg-gray-50 dark:bg-gray-950 cursor-pointer"
-                                                                onClick={() => record.photo && setPreviewImage(record.photo)}
-                                                            >
-                                                                {record.photo ? (
-                                                                    <img src={record.photo} alt={record.activity} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700" />
-                                                                ) : (
-                                                                    <div className="w-full h-full flex flex-col items-center justify-center text-gray-300 gap-2">
-                                                                        <ImageIcon className="w-10 h-10 opacity-20" />
-                                                                        <span className="text-[10px] font-black uppercase tracking-widest opacity-40">No Photo</span>
-                                                                    </div>
-                                                                )}
-                                                                <div className="absolute top-4 left-10 flex gap-2 flex-wrap">
-                                                                    <span className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider text-white shadow-sm ${record.status === 'Completed' ? 'bg-emerald-600' : 'bg-amber-600'}`}>
-                                                                        {record.status}
-                                                                    </span>
-                                                                    <span className="px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider bg-indigo-600 text-white shadow-sm">
-                                                                        {record.financialYear}
-                                                                    </span>
-                                                                </div>
-                                                                <div className="absolute top-4 right-4">
-                                                                    <div className="px-3 py-1 bg-white/90 dark:bg-gray-800/90 backdrop-blur-md rounded-lg shadow-sm">
-                                                                        <span className="text-[10px] font-black text-gray-900 dark:text-white uppercase">
-                                                                            {record.cluster}
-                                                                        </span>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                            <div className="p-5 flex-grow flex flex-col space-y-3">
-                                                                <div className="space-y-1.5 text-xs font-bold text-gray-500">
-                                                                    <div className="flex justify-between">
-                                                                        <span className="uppercase text-[9px] font-black text-gray-400">Village / GP:</span>
-                                                                        <span className="text-gray-800 dark:text-gray-200">{record.village} ({record.gp})</span>
-                                                                    </div>
-                                                                    <div className="flex justify-between">
-                                                                        <span className="uppercase text-[9px] font-black text-gray-400">House Hold Id / Beneficiary Id:</span>
-                                                                        <span className="text-gray-800 dark:text-gray-200 font-mono text-[10px]">{record.farmerId} / {record.beneficiaryAdhaar}</span>
-                                                                    </div>
-                                                                    <div className="flex justify-between">
-                                                                        <span className="uppercase text-[9px] font-black text-gray-400">Beneficiary:</span>
-                                                                        <span className="text-gray-800 dark:text-gray-200">{record.beneficiaryName}</span>
-                                                                    </div>
-                                                                    <div className="flex justify-between">
-                                                                        <span className="uppercase text-[9px] font-black text-gray-400">Benefitted Date:</span>
-                                                                        <span className="text-indigo-600 font-black tabular-nums">{record.benefitDate ? new Date(record.benefitDate).toLocaleDateString() : '-'}</span>
-                                                                    </div>
-                                                                    <div className="flex justify-between">
-                                                                        <span className="uppercase text-[9px] font-black text-gray-400">HH Head / Age / Gender:</span>
-                                                                        <span className="text-gray-800 dark:text-gray-200">{record.hhHeadName} ({record.age}y, {record.gender})</span>
-                                                                    </div>
-                                                                    <div className="flex justify-between">
-                                                                        <span className="uppercase text-[9px] font-black text-gray-400">Phone:</span>
-                                                                        <span className="text-gray-800 dark:text-gray-200 font-mono">{record.phoneNumber}</span>
-                                                                    </div>
-                                                                    <div className="flex justify-between">
-                                                                        <span className="uppercase text-[9px] font-black text-gray-400">Submitter:</span>
-                                                                        <span className="text-indigo-600">{record.submitter}</span>
-                                                                    </div>
-                                                                    {record.status !== 'Completed' && record.reason && (
-                                                                        <div className="pt-2 border-t border-amber-100 dark:border-amber-900/30">
-                                                                            <span className="uppercase text-[9px] font-black text-amber-600 block mb-0.5">Reason (Not Completed):</span>
-                                                                            <p className="text-xs text-amber-700 dark:text-amber-400 font-medium italic">{record.reason}</p>
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-
-                                                                <div className="pt-3 border-t border-gray-100 dark:border-gray-800 mt-auto space-y-2">
-                                                                    {(() => {
-                                                                        const uploadedLetter = uploadedLettersMap.get(record.id?.toLowerCase().trim());
-                                                                        if (uploadedLetter) {
-                                                                            return (
-                                                                                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-1">
-                                                                                    <div className="flex items-center justify-between text-xs font-black text-emerald-800 dark:text-emerald-300">
-                                                                                        <span className="flex items-center gap-1.5">
-                                                                                            <CheckCircle2 size={14} className="text-emerald-600" /> Hard Copy Received
-                                                                                        </span>
-                                                                                        {uploadedLetter.fileUrl && uploadedLetter.fileUrl !== '#' && (
-                                                                                            <button 
-                                                                                                onClick={() => setPreviewDocUrl(uploadedLetter.fileUrl)}
-                                                                                                className="text-[10px] uppercase underline text-indigo-600 font-bold bg-transparent border-none cursor-pointer p-0"
-                                                                                            >
-                                                                                                View Letter
-                                                                                            </button>
-                                                                                        )}
-                                                                                    </div>
-                                                                                    <p className="text-[10px] text-gray-500 font-medium">
-                                                                                        Uploaded by: {uploadedLetter.uploadedBy || 'Admin/DA'}
-                                                                                    </p>
-                                                                                </div>
-                                                                            );
-                                                                        }
-                                                                        return (
-                                                                            <div className="p-2.5 bg-gray-50 dark:bg-gray-900/50 rounded-xl text-[10px] font-bold text-gray-400 flex items-center justify-between">
-                                                                                <span>Hard Copy Status:</span>
-                                                                                <span className="text-amber-600 font-black uppercase">Pending Return</span>
-                                                                            </div>
-                                                                        );
-                                                                    })()}
-
-                                                                    {record.status === 'Completed' && (
-                                                                        <div className="p-2.5 bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/50 rounded-xl flex items-center justify-between">
-                                                                            <span className="text-[10px] font-bold text-indigo-900 dark:text-indigo-300 flex items-center gap-1">
-                                                                                <FileText size={12} className="text-indigo-600" /> Ack Letter (PDF)
-                                                                            </span>
-                                                                            <div className="flex items-center gap-1.5">
-                                                                                <button
-                                                                                    onClick={() => openAckLetter(record)}
-                                                                                    className="px-2 py-1 bg-white dark:bg-gray-800 text-indigo-600 hover:bg-indigo-50 rounded-lg text-[9px] font-black uppercase transition-colors shadow-xs flex items-center gap-1 border border-indigo-200 dark:border-indigo-800"
-                                                                                    title="View Telugu Letter Preview"
-                                                                                >
-                                                                                    <Eye size={11} /> View
-                                                                                </button>
-                                                                                <button
-                                                                                    onClick={() => downloadAckLetterDirect(record)}
-                                                                                    className="px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[9px] font-black uppercase transition-colors shadow-xs flex items-center gap-1"
-                                                                                    title="Download Official A4 PDF"
-                                                                                >
-                                                                                    <Download size={11} /> PDF
-                                                                                </button>
-                                                                            </div>
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            ) : (
-                                                <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-                                                    <div className="overflow-x-auto">
-                                                        <table className="w-full text-left border-collapse">
-                                                            <thead>
-                                                                <tr className="bg-gray-50/50 dark:bg-gray-900/50 border-b dark:border-gray-700">
-                                                                    <th className="px-4 py-4 w-10">
-                                                                        <input 
-                                                                            type="checkbox"
-                                                                            onChange={(e) => {
-                                                                                const completedInThisGroup = records.filter(r => r.status === 'Completed').map(r => r.id);
-                                                                                if (e.target.checked) {
-                                                                                    const next = new Set(selectedCompletedIds);
-                                                                                    completedInThisGroup.forEach(id => next.add(id));
-                                                                                    setSelectedCompletedIds(next);
-                                                                                } else {
-                                                                                    const next = new Set(selectedCompletedIds);
-                                                                                    completedInThisGroup.forEach(id => next.delete(id));
-                                                                                    setSelectedCompletedIds(next);
-                                                                                }
-                                                                            }}
-                                                                            checked={records.filter(r => r.status === 'Completed').length > 0 && records.filter(r => r.status === 'Completed').every(r => selectedCompletedIds.has(r.id))}
-                                                                            className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                                                                            title="Select all completed beneficiaries for batch acknowledgement download"
-                                                                        />
-                                                                    </th>
-                                                                    <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Benefitted Date / FY</th>
-                                                                    <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Location & Beneficiary Details</th>
-                                                                    <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Status / Reason</th>
-                                                                    <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Submitter</th>
-                                                                    <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">Photo</th>
-                                                                    <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest text-right">Acknowledgement Letter (PDF)</th>
-                                                                </tr>
-                                                            </thead>
-                                                            <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                                                                {records.map((record) => {
-                                                                    const benId = (record.id || record.farmerId || '').toLowerCase().trim();
-                                                                    const uploadedLetter = uploadedLettersMap.get(benId);
-                                                                    return (
-                                                                        <tr key={record.id} className="hover:bg-gray-50 dark:hover:bg-gray-900/30 transition-colors">
-                                                                            <td className="px-4 py-4">
-                                                                                {record.status === 'Completed' ? (
-                                                                                    <input 
-                                                                                        type="checkbox"
-                                                                                        checked={selectedCompletedIds.has(record.id)}
-                                                                                        onChange={() => {
-                                                                                            const next = new Set(selectedCompletedIds);
-                                                                                            if (next.has(record.id)) next.delete(record.id);
-                                                                                            else next.add(record.id);
-                                                                                            setSelectedCompletedIds(next);
-                                                                                        }}
-                                                                                        className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                                                                                        title="Select beneficiary for batch download"
-                                                                                    />
-                                                                                ) : (
-                                                                                    <span className="w-4 h-4 block" />
-                                                                                )}
-                                                                            </td>
-                                                                            <td className="px-6 py-4 text-xs font-bold text-gray-500 tabular-nums">
-                                                                                <div>{record.benefitDate ? new Date(record.benefitDate).toLocaleDateString() : '-'}</div>
-                                                                                <div className="text-[9px] font-black text-indigo-600 mt-0.5">{record.financialYear}</div>
-                                                                            </td>
-                                                                            <td className="px-6 py-4 text-xs font-bold text-gray-500 space-y-1">
-                                                                                <div>{record.cluster} · {record.village} ({record.gp})</div>
-                                                                                <div className="text-[10px] text-gray-400">
-                                                                                    Ben ID: <span className="font-mono text-gray-700 dark:text-gray-300">{record.farmerId}</span> | Aadhaar: <span className="font-mono text-gray-700 dark:text-gray-300">{record.beneficiaryAdhaar}</span>
-                                                                                </div>
-                                                                                <div className="text-[10px] text-gray-800 dark:text-gray-200 font-black">
-                                                                                    {record.beneficiaryName} · Head: {record.hhHeadName} ({record.age}y, {record.gender}) · Ph: {record.phoneNumber}
-                                                                                </div>
-                                                                            </td>
-                                                                            <td className="px-6 py-4">
-                                                                                <div className="space-y-1">
-                                                                                    <span className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider text-white inline-block ${record.status === 'Completed' ? 'bg-emerald-600' : 'bg-amber-600'}`}>
-                                                                                        {record.status}
-                                                                                    </span>
-                                                                                    {record.status !== 'Completed' && record.reason && (
-                                                                                        <p className="text-[10px] text-amber-600 dark:text-amber-400 italic font-medium">Reason: {record.reason}</p>
-                                                                                    )}
-                                                                                </div>
-                                                                            </td>
-                                                                            <td className="px-6 py-4 text-xs font-bold text-indigo-600">{record.submitter}</td>
-                                                                            <td className="px-6 py-4">
-                                                                                <div className="flex justify-center">
-                                                                                    {record.photo ? (
-                                                                                        <div 
-                                                                                            className="w-10 h-10 rounded-xl overflow-hidden border border-gray-100 dark:border-gray-700 cursor-pointer hover:scale-110 transition-transform shadow-sm"
-                                                                                            onClick={() => setPreviewImage(record.photo)}
-                                                                                        >
-                                                                                            <img src={record.photo} alt="" className="w-full h-full object-cover" />
-                                                                                        </div>
-                                                                                    ) : (
-                                                                                        <span className="text-gray-300 text-[10px]">None</span>
-                                                                                    )}
-                                                                                </div>
-                                                                            </td>
-                                                                            <td className="px-6 py-4 text-right">
-                                                                                <div className="flex flex-col items-end gap-1.5">
-                                                                                    {uploadedLetter ? (
-                                                                                        <div className="flex items-center gap-1">
-                                                                                            <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[9px] font-black uppercase rounded-md flex items-center gap-1">
-                                                                                                <CheckCircle2 size={10} /> Hard Copy Received
-                                                                                            </span>
-                                                                                            {uploadedLetter.fileUrl && uploadedLetter.fileUrl !== '#' && (
-                                                                                                <button
-                                                                                                    onClick={() => setPreviewDocUrl(uploadedLetter.fileUrl)}
-                                                                                                    className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[9px] font-black uppercase tracking-wider"
-                                                                                                >
-                                                                                                    View Scan
-                                                                                                </button>
-                                                                                            )}
-                                                                                        </div>
-                                                                                    ) : (
-                                                                                        <span className="text-[9px] font-bold text-amber-600 uppercase">Hard Copy Pending</span>
-                                                                                    )}
-                                                                                    {record.status === 'Completed' && (
-                                                                                        <div className="flex items-center gap-1.5">
-                                                                                            <button
-                                                                                                onClick={() => openAckLetter(record)}
-                                                                                                className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300 rounded-lg text-[9px] font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors"
-                                                                                                title="View Generated Telugu Acknowledgement Letter"
-                                                                                            >
-                                                                                                <Eye size={11} /> Letter PDF
-                                                                                            </button>
-                                                                                            <button
-                                                                                                onClick={() => downloadAckLetterDirect(record)}
-                                                                                                className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[9px] font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer shadow-xs transition-colors"
-                                                                                                title="Download Official A4 Letterhead PDF"
-                                                                                            >
-                                                                                                <Download size={11} /> PDF
-                                                                                            </button>
-                                                                                        </div>
-                                                                                    )}
-                                                                                </div>
-                                                                            </td>
-                                                                        </tr>
-                                                                    );
-                                                                })}
-                                                            </tbody>
-                                                        </table>
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
+                                            </td>
+                                            <td className="py-3.5 px-6" />
+                                        </tr>
+                                    </tfoot>
                                 )}
-                            </div>
-                        );
-                    })}
-                </div>
-            )}
-
-            
-            </>
+                            </table>
+                        </div>
+                    </div>
+                </>
             )}
 
             
@@ -2436,7 +2458,7 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
                                             </td>
                                             <td className="py-4 px-6 text-gray-500">{item.village} ({item.gp})</td>
                                             <td className="py-4 px-6 font-mono font-bold text-indigo-600">
-                                                P1198-BHM-2026-{Math.abs((item.farmerId || item.hhId || "0").split("").reduce((a,b)=>((a<<5)-a)+b.charCodeAt(0),0)).toString().substring(0,6)}
+                                                {resolveLockedAckNumber(item)}
                                             </td>
                                             <td className="py-4 px-6 text-right">
                                                 <div className="flex items-center justify-end gap-2">
@@ -2694,154 +2716,15 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
                             </div>
                         </div>
 
-                        {/* Letterhead Container with Header, Content and Footer */}
-                        <div id="activity-status-ack-sheet" className="mx-auto bg-white border border-gray-300 rounded-xl shadow-lg flex flex-col justify-between overflow-hidden a4-print-sheet print:border-none print:shadow-none print:m-0" style={{ width: "100%", maxWidth: "794px", minHeight: "1123px", boxSizing: "border-box", display: "flex", flexDirection: "column", justifyContent: "space-between", background: "#ffffff" }}>
-                            {/* 1. Official Google Docs Letterhead Header */}
-                            <div className="w-full bg-white flex-shrink-0" style={{ width: "100%", margin: 0, padding: 0 }}>
-                                <img 
-                                    src={LETTERHEAD_HEADER_BASE64} 
-                                    alt="HDFC Bank Parivartan – WASSAN Letterhead" 
-                                    className="w-full block select-none" 
-                                    style={{ width: "100%", maxWidth: "100%", height: "auto", display: "block", border: 0 }}
-                                />
-                            </div>
-
-                            {/* 2. Letter Content Area */}
-                            <div className="p-8 py-3 space-y-3.5 a4-content-area text-gray-900 font-sans flex-1" style={{ padding: "8px 45px 6px 45px", display: "flex", flexDirection: "column", flex: 1, justifyContent: "space-between", boxSizing: "border-box" }}>
-                                {/* Ack Number and Date Header */}
-                                <div className="flex justify-between items-center text-xs font-bold border-b border-gray-300 pb-1.5" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #d1d5db", paddingBottom: "6px", fontSize: "11px" }}>
-                                    <span className="font-mono text-indigo-900 font-black" style={{ fontFamily: "monospace", color: "#1e1b4b", fontWeight: 900 }}>
-                                        రసీదు సంఖ్య (ACK NO): P1198-BHM-2026-{Math.abs((ackLetterData.beneficiaryId || ackLetterData.farmerId || '0').split('').reduce((a,b)=>((a<<5)-a)+b.charCodeAt(0),0)).toString().substring(0,6)}
-                                    </span>
-                                    <span style={{ fontSize: "11px", fontWeight: "bold" }}>తేదీ (Date): {new Date().toLocaleDateString("te-IN")}</span>
-                                </div>
-
-                                {/* Telugu Letter Title */}
-                                <div className="text-center space-y-0.5 a4-title" style={{ textAlign: "center", margin: "4px 0" }}>
-                                    <h2 className="text-lg font-black text-gray-900 tracking-wide" style={{ fontSize: "15px", fontWeight: 900, color: "#111827", margin: 0 }}>
-                                        వస్తువుల స్వీకరణ, పనుల నిర్మాణం పూర్తి మరియు ఫోటోగ్రఫీ సమ్మతి పత్రం
-                                    </h2>
-                                    <p className="text-[10px] font-bold text-gray-600 uppercase tracking-widest" style={{ fontSize: "9px", fontWeight: "bold", color: "#4b5563", letterSpacing: "1px", margin: "2px 0 0 0", textTransform: "uppercase" }}>
-                                        HDFC Bank Parivartan - P1198
-                                    </p>
-                                </div>
-
-                                {/* Beneficiary Information Grid */}
-                                <div className="grid grid-cols-2 gap-2 text-xs bg-gray-50/80 p-2.5 rounded-xl border border-gray-200 a4-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px 14px", background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: "8px", padding: "7px 12px", fontSize: "11px" }}>
-                                    {(() => {
-                                        const { hhId, benId, benName } = resolveSmartIds(ackLetterData, submissions, beneficiaries);
-                                        return (
-                                            <>
-                                                <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>లబ్ధిదారుని పేరు (Name):</span> <span style={{ fontWeight: 900, color: "#111827", marginLeft: "4px" }}>{benName || ackLetterData.beneficiaryName || ackLetterData.name}</span></div>
-                                                <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>గృహ ఐడి (Household ID):</span> <span style={{ fontFamily: "monospace", fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{hhId}</span></div>
-                                                <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>లబ్ధిదారుని ఐడి (Beneficiary ID):</span> <span style={{ fontFamily: "monospace", fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{benId}</span></div>
-                                            </>
-                                        );
-                                    })()}
-                                    <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>గ్రామం / పంచాయతీ (Village/GP):</span> <span style={{ fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{ackLetterData.village} / {ackLetterData.gp}</span></div>
-                                    <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>క్లస్టర్ (Cluster):</span> <span style={{ fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{ackLetterData.cluster}</span></div>
-                                    <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>కార్యాచరణ (Activity Name):</span> <span style={{ fontWeight: 900, color: "#312e81", marginLeft: "4px" }}>{ackLetterData.activity || "NS"}</span></div>
-                                    <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>పూర్తయిన తేదీ (Completion Date):</span> <span style={{ fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{ackLetterData.benefitDate ? new Date(ackLetterData.benefitDate).toLocaleDateString() : new Date().toLocaleDateString()}</span></div>
-                                </div>
-
-                                {/* Material Details Table */}
-                                <div style={{ margin: "4px 0" }}>
-                                    <h3 style={{ fontSize: "10.5px", fontWeight: 900, textTransform: "uppercase", color: "#1f2937", letterSpacing: "0.5px", margin: "0 0 4px 0" }}>
-                                        అందజేయబడిన వస్తువులు / సహాయ వివరాలు (ISSUED MATERIALS & ASSETS)
-                                    </h3>
-                                    <table className="w-full text-xs border-collapse border border-gray-400 bg-white a4-table" style={{ width: "100%", borderCollapse: "collapse", background: "#ffffff", fontSize: "11px" }}>
-                                        <thead>
-                                            <tr style={{ background: "#f3f4f6", color: "#111827", fontWeight: 900 }}>
-                                                <th style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", width: "45px" }}>క్రమ సంఖ్య</th>
-                                                <th style={{ border: "1px solid #9ca3af", padding: "4px 8px", textAlign: "left" }}>వస్తువు పేరు (Material / Asset Name)</th>
-                                                <th style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", width: "70px" }}>పరిమాణం</th>
-                                                <th style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", width: "70px" }}>యూనిట్</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {(() => {
-                                                const mats = modalMaterials.length > 0 ? modalMaterials : getIssuedMaterials(ackLetterData);
-                                                const rowPad = mats.length > 7 ? "2px 5px" : mats.length > 4 ? "3px 6px" : "4px 8px";
-                                                const rowFontSize = mats.length > 7 ? "9.5px" : mats.length > 4 ? "10.5px" : "11px";
-                                                return mats.map((mat: any, idx: number) => {
-                                                    const display = getAssetDisplayLabel(mat);
-                                                    return (
-                                                        <tr key={idx} style={{ background: idx % 2 === 0 ? "#ffffff" : "#fcfcfd", fontSize: rowFontSize }}>
-                                                            <td style={{ border: "1px solid #9ca3af", padding: rowPad, textAlign: "center", fontWeight: "bold", color: "#374151" }}>{idx + 1}</td>
-                                                            <td style={{ border: "1px solid #9ca3af", padding: rowPad }}>
-                                                                <span style={{ fontWeight: "bold", color: "#111827", display: "block" }}>{display.title}</span>
-                                                            </td>
-                                                            <td style={{ border: "1px solid #9ca3af", padding: rowPad, textAlign: "center", fontWeight: "bold", color: "#111827" }}>{mat.count || 1}</td>
-                                                            <td style={{ border: "1px solid #9ca3af", padding: rowPad, textAlign: "center", color: "#374151", fontWeight: 500 }}>{mat.unit || "Unit"}</td>
-                                                        </tr>
-                                                    );
-                                                });
-                                            })()}
-                                        </tbody>
-                                    </table>
-                                </div>
-
-                                {/* Beneficiary Acknowledgement & Declarations (All 3 Key Points) */}
-                                <div className="text-xs bg-gray-50/90 p-2.5 rounded-xl border border-gray-200 a4-decl" style={{ background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: "8px", padding: "8px 12px", fontSize: "10.5px", display: "flex", flexDirection: "column", gap: "5px" }}>
-                                    <h4 style={{ fontSize: "10.5px", fontWeight: 900, textTransform: "uppercase", color: "#1e1b4b", letterSpacing: "0.5px", margin: "0 0 2px 0" }}>
-                                        లబ్ధిదారుని స్వీకృతి & ధృవీకరణ పత్రం (BENEFICIARY ACKNOWLEDGEMENT & DECLARATIONS)
-                                    </h4>
-                                    
-                                    {/* Point 1: Receipt of Materials */}
-                                    <div style={{ display: "flex", alignItems: "flex-start", gap: "6px" }}>
-                                        <span style={{ fontWeight: "bold", color: "#4338ca" }}>1.</span>
-                                        <p style={{ margin: 0, lineHeight: 1.35 }}>
-                                            <strong>వస్తువుల స్వీకరణ (Receipt of Materials):</strong> పైన పట్టికలో పేర్కొన్న వస్తువులు / సహాయ సామాగ్రిని నా జీవనోపాధి అభివృద్ధి కొరకు వాసన్ (WASSAN) ద్వారా సరైన స్థితిలో పూర్తిగా స్వీకరించాను.
-                                        </p>
-                                    </div>
-
-                                    {/* Point 2: Construction / Installation Completion */}
-                                    <div className="a4-decl-highlight" style={{ display: "flex", alignItems: "flex-start", gap: "6px", background: "#eef2ff", padding: "5px 8px", borderRadius: "6px", border: "1px solid #c7d2fe" }}>
-                                        <span style={{ fontWeight: 900, color: "#3730a3" }}>2.</span>
-                                        <p style={{ margin: 0, lineHeight: 1.35, color: "#1e1b4b" }}>
-                                            <strong>పనుల నిర్మాణం / సంస్థాపన పూర్తి (Completion of Work / Installation):</strong> HDFC బ్యాంక్ పరివర్తన్ (HDFC Bank Parivartan) వారి ఆర్థిక సహాయంతో, వాసన్ (WASSAN) సంస్థ ద్వారా నాకు మంజూరు చేయబడిన పనుల నిర్మాణం / వస్తువుల సంస్థాపన (Construction of work / Installation) ను నేను క్షేత్రస్థాయిలో విజయవంతంగా మరియు సంతృప్తికరంగా పూర్తి చేశానని దీనిద్వారా ధృవీకరిస్తున్నాను / అంగీకరిస్తున్నాను.
-                                        </p>
-                                    </div>
-
-                                    {/* Point 3: Photography Consent */}
-                                    <div style={{ display: "flex", alignItems: "flex-start", gap: "6px", borderTop: "1px solid #e5e7eb", paddingTop: "4px" }}>
-                                        <span style={{ fontWeight: "bold", color: "#4b5563" }}>3.</span>
-                                        <div style={{ display: "flex", flexDirection: "column", gap: "2px", width: "100%" }}>
-                                            <p style={{ margin: 0, lineHeight: 1.35, fontSize: "10px", color: "#374151" }}>
-                                                <strong>ఫోటోగ్రఫీ సమ్మతి (Photography Consent):</strong> ప్రాజెక్ట్ డాక్యుమెంటేషన్, పర్యవేక్షణ కొరకు నా ఫోటో / పూర్తయిన పనుల ఫోటోల వినియోగానికి స్వచ్ఛందంగా సమ్మతిస్తున్నాను (ఫోటోగ్రఫీ సమ్మతి నిరాకరించడం వలన ప్రాజెక్ట్ ప్రయోజనాలపై ఎటువంటి ప్రభావం ఉండదు).
-                                            </p>
-                                            <div style={{ display: "flex", alignItems: "center", gap: "24px", fontSize: "10.5px", fontWeight: "bold", paddingTop: "2px" }}>
-                                                <span style={{ display: "flex", alignItems: "center", gap: "5px" }}><span style={{ width: "13px", height: "13px", border: "1px solid #6b7280", display: "inline-block", borderRadius: "3px", background: "#ffffff" }}></span> సమ్మతిస్తున్నాను (Yes)</span>
-                                                <span style={{ display: "flex", alignItems: "center", gap: "5px" }}><span style={{ width: "13px", height: "13px", border: "1px solid #6b7280", display: "inline-block", borderRadius: "3px", background: "#ffffff" }}></span> సమ్మతించడం లేదు (No)</span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* Signatures */}
-                                <div className="a4-sig" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", paddingTop: "12px", paddingBottom: "2px", fontSize: "11px", fontWeight: "bold", color: "#111827" }}>
-                                    <div style={{ textAlign: "center" }}>
-                                        <div className="a4-sig-line" style={{ height: "28px", borderBottom: "1px dashed #6b7280", width: "170px", marginBottom: "4px" }}></div>
-                                        <p style={{ margin: 0 }}>లబ్ధిదారుని సంతకం / వేలిముద్ర</p>
-                                        <p style={{ margin: "2px 0 0 0", fontSize: "9px", color: "#6b7280", fontWeight: "normal" }}>Beneficiary Signature / Thumb Impression</p>
-                                    </div>
-                                    <div style={{ textAlign: "center" }}>
-                                        <div className="a4-sig-line" style={{ height: "28px", borderBottom: "1px dashed #6b7280", width: "170px", marginBottom: "4px" }}></div>
-                                        <p style={{ margin: 0 }}>అధికారిక సంతకం</p>
-                                        <p style={{ margin: "2px 0 0 0", fontSize: "9px", color: "#6b7280", fontWeight: "normal" }}>WASSAN / HDFC Parivartan Project Team</p>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* 3. Official Google Docs Letterhead Footer */}
-                            <div className="w-full bg-white mt-auto flex-shrink-0" style={{ width: "100%", marginTop: "auto", margin: 0, padding: 0 }}>
-                                <img 
-                                    src={LETTERHEAD_FOOTER_BASE64} 
-                                    alt="HDFC Bank Parivartan – WASSAN Letterhead Footer" 
-                                    className="w-full block select-none" 
-                                    style={{ width: "100%", maxWidth: "100%", height: "auto", display: "block", border: 0 }}
-                                />
-                            </div>
+                        {/* Letterhead Container with Header, Content, Activity Photo and Footer (Strictly 1 A4 Page) */}
+                        <div className="w-full overflow-x-auto pb-2">
+                            <AcknowledgementLetterSheet
+                                id="activity-status-ack-sheet"
+                                item={ackLetterData}
+                                materials={modalMaterials.length > 0 ? modalMaterials : getIssuedMaterials(ackLetterData)}
+                                odkSubmissions={submissions}
+                                beneficiaries={beneficiaries}
+                            />
                         </div>
                     </div>
                 </div>
@@ -2970,6 +2853,162 @@ const ActivityStatusDashboard: React.FC<ActivityStatusDashboardProps> = ({ onBac
                     </div>
                 </div>
             )}
+
+            {/* Activity Beneficiary Breakdown Drill-Down Modal */}
+            {selectedActivityDrilldown && (() => {
+                const actRow = stats.activitySummary.find(a => a.activity === selectedActivityDrilldown);
+                if (!actRow) return null;
+                const q = drilldownSearch.trim().toLowerCase();
+                const filteredRows = actRow.records.filter(r => {
+                    if (drilldownStatusFilter === 'COMPLETED' && r.matchedStatus !== 'Completed') return false;
+                    if (drilldownStatusFilter === 'PENDING' && r.matchedStatus === 'Completed') return false;
+                    if (!q) return true;
+                    return (
+                        r.name.toLowerCase().includes(q) ||
+                        r.beneficiaryId.toLowerCase().includes(q) ||
+                        r.hhId.toLowerCase().includes(q) ||
+                        r.village.toLowerCase().includes(q) ||
+                        r.gp.toLowerCase().includes(q) ||
+                        r.cluster.toLowerCase().includes(q)
+                    );
+                });
+
+                return (
+                    <div
+                        className="fixed inset-0 z-[100000] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+                        onClick={() => setSelectedActivityDrilldown(null)}
+                    >
+                        <div
+                            className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-700 w-full max-w-5xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
+                            onClick={e => e.stopPropagation()}
+                        >
+                            <div className="p-6 border-b border-gray-200 dark:border-gray-700 flex items-start justify-between gap-4">
+                                <div>
+                                    <h3 className="text-xl font-bold text-gray-900 dark:text-white tracking-tight">
+                                        {actRow.displayName} — Beneficiary Status List
+                                    </h3>
+                                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono tabular-nums">
+                                        Total: {actRow.total} · Completed: {actRow.completed} · Pending: {actRow.pending} ({actRow.inProgress} In Progress · {actRow.notSubmitted} Not Submitted)
+                                    </p>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const safeAct = actRow.activity.replace(/[^a-zA-Z0-9_-]/g, '_');
+                                            const dateStamp = new Date().toISOString().slice(0, 10);
+                                            downloadCsvFile(
+                                                `Activity_${safeAct}_${drilldownStatusFilter}_${dateStamp}.csv`,
+                                                ['Activity', 'Beneficiary Name', 'Beneficiary ID / Aadhaar', 'HH ID', 'Cluster', 'GP', 'Village', 'Status'],
+                                                filteredRows.map(r => [
+                                                    actRow.displayName,
+                                                    r.name,
+                                                    r.beneficiaryId,
+                                                    r.hhId,
+                                                    r.cluster,
+                                                    r.gp,
+                                                    r.village,
+                                                    r.matchedStatus
+                                                ])
+                                            );
+                                        }}
+                                        disabled={filteredRows.length === 0}
+                                        className="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                    >
+                                        <Download size={14} />
+                                        Export CSV ({filteredRows.length})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedActivityDrilldown(null)}
+                                        className="p-2 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-500 hover:text-gray-900 dark:hover:text-white transition-colors"
+                                        aria-label="Close beneficiary breakdown"
+                                    >
+                                        <X size={18} />
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gray-50/70 dark:bg-gray-800/40">
+                                <div className="flex items-center gap-1 p-1 bg-gray-200/70 dark:bg-gray-800 rounded-lg self-start">
+                                    {([
+                                        { id: 'ALL', label: `All (${actRow.total})` },
+                                        { id: 'COMPLETED', label: `Completed (${actRow.completed})` },
+                                        { id: 'PENDING', label: `Pending (${actRow.pending})` }
+                                    ] as const).map(tab => (
+                                        <button
+                                            key={tab.id}
+                                            type="button"
+                                            onClick={() => setDrilldownStatusFilter(tab.id)}
+                                            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                                                drilldownStatusFilter === tab.id
+                                                    ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-white shadow-sm'
+                                                    : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                                            }`}
+                                        >
+                                            {tab.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="relative w-full sm:w-64">
+                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                                    <input
+                                        type="text"
+                                        value={drilldownSearch}
+                                        onChange={e => setDrilldownSearch(e.target.value)}
+                                        placeholder="Search name, ID, village..."
+                                        className="w-full pl-9 pr-3 py-2 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="flex-1 overflow-auto">
+                                <table className="w-full text-left border-collapse">
+                                    <thead className="sticky top-0 bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-600 dark:text-gray-300">
+                                        <tr>
+                                            <th className="py-3 px-6">Beneficiary Name</th>
+                                            <th className="py-3 px-4">Beneficiary ID / Aadhaar</th>
+                                            <th className="py-3 px-4">HH ID</th>
+                                            <th className="py-3 px-4">Village / GP</th>
+                                            <th className="py-3 px-4">Cluster</th>
+                                            <th className="py-3 px-6 text-right">Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800 text-xs">
+                                        {filteredRows.map((row, idx) => (
+                                            <tr key={`${row.beneficiaryId}-${row.hhId}-${idx}`} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
+                                                <td className="py-3 px-6 font-semibold text-gray-900 dark:text-white">{row.name}</td>
+                                                <td className="py-3 px-4 font-mono tabular-nums text-gray-600 dark:text-gray-300">{row.beneficiaryId}</td>
+                                                <td className="py-3 px-4 font-mono tabular-nums text-gray-600 dark:text-gray-300">{row.hhId}</td>
+                                                <td className="py-3 px-4 text-gray-600 dark:text-gray-300">{row.village} ({row.gp})</td>
+                                                <td className="py-3 px-4 text-gray-500 dark:text-gray-400">{row.cluster}</td>
+                                                <td className="py-3 px-6 text-right font-semibold whitespace-nowrap">
+                                                    <span className={
+                                                        row.matchedStatus === 'Completed'
+                                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                                            : row.matchedStatus === 'In Progress'
+                                                                ? 'text-amber-600 dark:text-amber-400'
+                                                                : 'text-gray-500 dark:text-gray-400'
+                                                    }>
+                                                        {row.matchedStatus}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                        {filteredRows.length === 0 && (
+                                            <tr>
+                                                <td colSpan={6} className="py-10 text-center text-gray-500 dark:text-gray-400">
+                                                    No beneficiaries match this filter.
+                                                </td>
+                                            </tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 };

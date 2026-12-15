@@ -3,7 +3,7 @@ import React from 'react';
 import { 
     LayoutDashboard, Users, Database, Package, 
     ChevronRight, Info, TrendingUp,
-    Activity, Globe, Search, Filter, Landmark, CheckCircle2, FileText, Upload
+    Activity, Globe, Search, Filter, Landmark, CheckCircle2, FileText, Upload, Droplets, Tag
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 
@@ -18,6 +18,17 @@ const DashboardsPortal: React.FC<DashboardsPortalProps> = ({ onNavigate }) => {
     const isProjectRole = role === 'admin' || role === 'da' || role === 'project';
 
     const dashboards = [
+        {
+            id: 'branding' as const,
+            title: 'Branding',
+            description: 'Track branding coverage across all unique beneficiaries by activity, cluster, status (Covered vs. Pending), and branding type.',
+            icon: Tag,
+            color: 'bg-indigo-600',
+            lightColor: 'bg-indigo-50',
+            textColor: 'text-indigo-600',
+            borderColor: 'border-indigo-100',
+            allowed: true
+        },
         {
             id: 'upload-letters' as const,
             title: 'Upload Letters',
@@ -50,6 +61,17 @@ const DashboardsPortal: React.FC<DashboardsPortalProps> = ({ onNavigate }) => {
             textColor: 'text-emerald-600',
             borderColor: 'border-emerald-100',
             allowed: isAdminOrProject
+        },
+        {
+            id: 'water-collective' as const,
+            title: 'Water Collective (Irrigation)',
+            description: 'Bhamini irrigation impact, NF Register & NF Activities seasonal monitoring, farmer matching review, site master, and GIS map.',
+            icon: Droplets,
+            color: 'bg-sky-600',
+            lightColor: 'bg-sky-50',
+            textColor: 'text-sky-600',
+            borderColor: 'border-sky-100',
+            allowed: true
         },
         {
             id: 'activities' as const,

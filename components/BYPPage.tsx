@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { 
     Search, Filter, PieChart as PieChartIcon, BarChart as BarChartIcon,
     Target, TrendingUp, Users, MapPin, Globe, Camera, RefreshCw, IndianRupee,
@@ -8,14 +8,8 @@ import {
     ResponsiveContainer, PieChart, Pie, Cell, Tooltip, 
     Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid
 } from 'recharts';
-import { MarkerClusterer } from "@googlemaps/markerclusterer";
+import LeafletClusterMap, { LeafletClusterPoint } from './LeafletClusterMap';
 import { BYP_POULTRY_URL, CONTRIBUTION_DATA_URL, getProxyUrl } from '../config';
-
-declare global {
-  interface Window {
-    google: any;
-  }
-}
 
 interface PoultryRecord {
     hhId: string;
@@ -38,8 +32,6 @@ const BYPPage: React.FC = () => {
     const [data, setData] = useState<PoultryRecord[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const mapRef = useRef<HTMLDivElement>(null);
-    const [mapLoaded, setMapLoaded] = useState(false);
     
     // Filters
     const [selectedCluster, setSelectedCluster] = useState('All');
@@ -190,22 +182,6 @@ const BYPPage: React.FC = () => {
         fetchData();
     }, [fetchData]);
 
-    // Load Google Maps Script
-    useEffect(() => {
-        const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-        if (!window.google?.maps && !document.getElementById('google-maps-script')) {
-            const script = document.createElement('script');
-            script.id = 'google-maps-script';
-            script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=places`;
-            script.async = true;
-            script.defer = true;
-            script.onload = () => setMapLoaded(true);
-            document.head.appendChild(script);
-        } else if (window.google?.maps) {
-            setMapLoaded(true);
-        }
-    }, []);
-
     const filteredData = useMemo(() => {
         return data.filter(d => {
             const matchesCluster = selectedCluster === 'All' || d.cluster === selectedCluster;
@@ -248,65 +224,23 @@ const BYPPage: React.FC = () => {
         return { target, achieved, totalContribution, clusterDist, activityDist, mapPoints };
     }, [filteredData]);
 
-    // Initialize Map
-    const mapInstance = useRef<any>(null);
-    const markerClusterer = useRef<any>(null);
-
-    useEffect(() => {
-        if (!mapLoaded || !mapRef.current || !window.google?.maps) return;
-
-        if (!mapInstance.current) {
-            mapInstance.current = new window.google.maps.Map(mapRef.current, {
-                center: { lat: 20.5937, lng: 78.9629 }, // Default center
-                zoom: 5,
-                mapTypeId: 'satellite',
-            });
-        }
-
-        const map = mapInstance.current;
-
-        if (markerClusterer.current) {
-            markerClusterer.current.clearMarkers();
-        }
-
-        if (stats.mapPoints.length > 0) {
-            const bounds = new window.google.maps.LatLngBounds();
-            
-            const markers = stats.mapPoints.map(p => {
-                const marker = new window.google.maps.Marker({
-                    position: { lat: p.y, lng: p.x },
-                    title: p.name
-                });
-
-                const infoWindow = new window.google.maps.InfoWindow({
-                    content: `
-                        <div style="padding: 8px; font-family: sans-serif;">
-                            <strong style="font-size: 14px;">${p.name}</strong><br/>
-                            <span style="font-size: 12px; color: #666;">${p.hhId}</span><br/>
-                            <span style="font-size: 12px;">${p.village}, ${p.gp}</span><br/>
-                            <span style="font-size: 12px; color: #4f46e5;">Cluster: ${p.cluster}</span>
-                        </div>
-                    `
-                });
-
-                marker.addListener('click', () => {
-                    infoWindow.open(map, marker);
-                });
-
-                bounds.extend({ lat: p.y, lng: p.x });
-                return marker;
-            });
-
-            markerClusterer.current = new MarkerClusterer({ markers, map });
-
-            if (stats.mapPoints.length > 1) {
-                map.fitBounds(bounds);
-            } else {
-                map.setCenter({ lat: stats.mapPoints[0].y, lng: stats.mapPoints[0].x });
-                map.setZoom(12);
-            }
-        }
-    }, [mapLoaded, stats.mapPoints]);
+    const leafletMapPoints: LeafletClusterPoint[] = useMemo(
+        () =>
+            stats.mapPoints.map(p => ({
+                lat: p.y,
+                lng: p.x,
+                title: p.name,
+                popupHtml: `
+                    <div style="padding: 4px; font-family: sans-serif;">
+                        <strong style="font-size: 14px;">${p.name}</strong><br/>
+                        <span style="font-size: 12px; color: #666;">${p.hhId}</span><br/>
+                        <span style="font-size: 12px;">${p.village}, ${p.gp}</span><br/>
+                        <span style="font-size: 12px; color: #4f46e5;">Cluster: ${p.cluster}</span>
+                    </div>
+                `,
+            })),
+        [stats.mapPoints]
+    );
 
     const clusters = useMemo(() => ['All', ...Array.from(new Set(data.map(d => d.cluster)))], [data]);
     const activities = useMemo(() => ['All', ...Array.from(new Set(data.map(d => d.activity)))], [data]);
@@ -535,11 +469,8 @@ const BYPPage: React.FC = () => {
                         Live Beneficiary Map
                     </h3>
                 </div>
-                <div className="relative rounded-lg overflow-hidden border border-gray-200">
-                    <div 
-                        ref={mapRef} 
-                        className="w-full h-[400px] bg-gray-100"
-                    />
+                <div className="relative rounded-lg overflow-hidden border border-gray-200 h-[400px]">
+                    <LeafletClusterMap points={leafletMapPoints} className="w-full h-full" singlePointZoom={12} />
                 </div>
             </div>
 

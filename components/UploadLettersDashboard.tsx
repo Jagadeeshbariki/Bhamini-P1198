@@ -6,9 +6,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { BENEFICIARY_DATA_URL, UPLOAD_LETTERS_SCRIPT_URL, getProxyUrl } from '../config';
-import { LETTERHEAD_HEADER_BASE64, LETTERHEAD_FOOTER_BASE64 } from "../utils/letterheadImages";
 import { printA4Letter, downloadA4LetterPdf, downloadCombinedA4LettersPdf, downloadZipA4LettersPdf, printMultipleA4Letters } from "../utils/printLetter";
-import AcknowledgementLetterSheet, { resolveSmartIds } from "./AcknowledgementLetterSheet";
+import AcknowledgementLetterSheet from "./AcknowledgementLetterSheet";
 
 interface UploadLettersDashboardProps {
     onBack: () => void;
@@ -333,17 +332,66 @@ export const UploadLettersDashboard: React.FC<UploadLettersDashboardProps> = ({ 
             setActivityRecords(records);
 
             // Fetch submitted upload letters log
+            const uploadedList: any[] = [];
             if (sheetRes.ok) {
                 const sheetText = await sheetRes.text();
                 try {
                     const sheetJson = JSON.parse(sheetText);
-                    if (sheetJson.records) {
-                        setSubmittedRecords(sheetJson.records);
+                    if (Array.isArray(sheetJson.records)) {
+                        uploadedList.push(...sheetJson.records);
                     }
                 } catch {
                     // ignore if not JSON
                 }
             }
+
+            // Also load persistently stored scanned copies from server storage
+            try {
+                const docsRes = await fetch('/api/beneficiary-documents/list');
+                if (docsRes.ok) {
+                    const docsJson = await docsRes.json();
+                    if (docsJson.success && Array.isArray(docsJson.documents)) {
+                        for (const doc of docsJson.documents) {
+                            const existingIdx = uploadedList.findIndex(r =>
+                                (doc.submissionId && (r.submissionId === doc.submissionId || r.uuid === doc.submissionId)) ||
+                                (doc.acknowledgementId && r.acknowledgementId === doc.acknowledgementId)
+                            );
+                            const mappedRow = {
+                                timestamp: doc.timestamp,
+                                cluster: doc.cluster,
+                                gp: doc.gp,
+                                village: doc.village,
+                                activity: doc.activity,
+                                beneficiary: `${doc.beneficiaryName}${doc.hhId || doc.beneficiaryId ? ` - ${doc.hhId || doc.beneficiaryId}` : ''}`,
+                                beneficiaryName: doc.beneficiaryName,
+                                beneficiaryId: doc.beneficiaryId,
+                                acknowledgementId: doc.acknowledgementId,
+                                fileName: doc.fileName,
+                                fileUrl: doc.fileUrl || doc.googleDriveUrl || '',
+                                googleDriveUrl: doc.googleDriveUrl || '',
+                                uploadedBy: doc.receivedBy || 'Office Staff',
+                                submissionId: doc.submissionId || '',
+                                uuid: doc.submissionId || '',
+                                remarks: doc.remarks || 'Signed Scanned Copy Uploaded'
+                            };
+                            if (existingIdx >= 0) {
+                                uploadedList[existingIdx] = {
+                                    ...uploadedList[existingIdx],
+                                    fileName: mappedRow.fileName || uploadedList[existingIdx].fileName,
+                                    fileUrl: mappedRow.fileUrl || uploadedList[existingIdx].fileUrl,
+                                    googleDriveUrl: mappedRow.googleDriveUrl || uploadedList[existingIdx].googleDriveUrl
+                                };
+                            } else {
+                                uploadedList.unshift(mappedRow);
+                            }
+                        }
+                    }
+                }
+            } catch {
+                // ignore server docs fetch error
+            }
+
+            setSubmittedRecords(uploadedList);
 
         } catch (err: any) {
             setErrorMessage(err.message || 'Failed to load activity and beneficiary data.');
@@ -465,54 +513,82 @@ export const UploadLettersDashboard: React.FC<UploadLettersDashboardProps> = ({ 
 
         const userName = user?.name || user?.username || 'Admin/DA User';
 
-        const payload = {
-            cluster: selectedCluster,
-            gp: selectedGP,
-            village: selectedVillage,
-            activity: selectedActivity,
-            beneficiary: selectedBeneficiary,
-            submissionId: submissionId,
-            fileName: fileObj ? fileObj.name : 'Signed_Letter_Record.pdf',
-            fileData: fileObj ? fileObj.base64 : '',
-            mimeType: fileObj ? fileObj.type : 'application/pdf',
-            uploadedBy: userName,
-            remarks: remarks
-        };
-
         try {
-            await fetch('/api/gas-proxy', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    url: UPLOAD_LETTERS_SCRIPT_URL,
-                    payload: payload
-                })
-            });
-
-            // Sync to Acknowledgement ID & UUID mapping spreadsheet tab
             const bId = matchingRecord?.farmerId || matchingRecord?.hhId || '';
-            const ackNum = bId ? `P1198-BHM-2026-${Math.abs(String(bId).split('').reduce((a,b)=>((a<<5)-a)+b.charCodeAt(0),0)).toString().substring(0,6)}` : '';
-            if (submissionId || ackNum) {
-                fetch('/api/acknowledgement-mapping', {
+            // Reuse existing locked Acknowledgement ID if this beneficiary/UUID already has one in submittedRecords
+            const normTok = (v: any) => String(v || '').trim().toLowerCase().replace(/^uuid:/i, '');
+            const existingSubmitted = submittedRecords.find(r =>
+                (submissionId && normTok(r.submissionId || r.uuid) === normTok(submissionId)) ||
+                (bId && normTok(r.beneficiaryId || r.farmerId || r.hhId) === normTok(bId) && normTok(r.activity) === normTok(selectedActivity))
+            );
+            let lockedAckNum = String(existingSubmitted?.acknowledgement_number || existingSubmitted?.acknowledgementId || '').trim();
+
+            let storedFileUrl = '';
+            let googleDriveUrl = '';
+
+            if (fileObj && fileObj.base64) {
+                // Single atomic call: locks/preserves Acknowledgement ID, saves on server, uploads to Google Drive, and logs Drive link into Column L of Ack_UUID_Mapping
+                const uploadRes = await fetch('/api/beneficiary-documents/upload', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        acknowledgementId: lockedAckNum,
+                        activityStatusUuid: submissionId,
+                        submissionId: submissionId,
+                        beneficiaryId: bId || selectedBeneficiary,
+                        farmerId: matchingRecord?.farmerId || '',
+                        hhId: matchingRecord?.hhId || '',
+                        beneficiaryName: matchingRecord?.beneficiaryName || selectedBeneficiary.split(' - ')[0],
+                        cluster: selectedCluster,
+                        gp: selectedGP,
+                        village: selectedVillage,
+                        activity: selectedActivity,
+                        fileBase64: fileObj.base64,
+                        mimeType: fileObj.type || 'application/pdf',
+                        fileName: fileObj.name,
+                        receivedBy: userName,
+                        remarks: remarks || 'Signed Letter Uploaded'
+                    })
+                });
+                const uploadJson = await uploadRes.json().catch(() => null);
+                if (!uploadRes.ok || !uploadJson?.success) {
+                    throw new Error(uploadJson?.error || 'Failed to upload scanned signed copy.');
+                }
+                storedFileUrl = uploadJson.record?.fileUrl || '';
+                googleDriveUrl = uploadJson.googleDriveUrl || uploadJson.record?.googleDriveUrl || '';
+                if (uploadJson.acknowledgementId) {
+                    lockedAckNum = uploadJson.acknowledgementId;
+                }
+            } else {
+                // Metadata-only log (still enforces immutable locked Acknowledgement ID)
+                const mapRes = await fetch('/api/acknowledgement-mapping', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         uuid: submissionId || bId,
-                        acknowledgementId: ackNum,
+                        acknowledgementId: lockedAckNum,
                         beneficiaryId: bId,
-                        beneficiaryName: matchingRecord?.beneficiaryName || selectedBeneficiary,
+                        beneficiaryName: matchingRecord?.beneficiaryName || selectedBeneficiary.split(' - ')[0],
                         activityName: selectedActivity,
                         cluster: selectedCluster,
                         gp: selectedGP,
                         village: selectedVillage,
                         generatedBy: userName,
-                        remarks: 'Signed Letter Uploaded'
+                        remarks: remarks || 'Signed Letter Recorded'
                     })
-                }).catch(e => console.warn('Mapping sync error:', e));
+                });
+                const mapJson = await mapRes.json().catch(() => null);
+                if (mapJson?.mappings?.[0]?.acknowledgementId) {
+                    lockedAckNum = mapJson.mappings[0].acknowledgementId;
+                }
             }
 
-            setSuccessMessage('Signed acknowledgement letter uploaded and recorded successfully in Google Drive & Spreadsheet!');
-            // Add to local submitted list
+            setSuccessMessage(
+                googleDriveUrl
+                    ? `Signed scan saved to Google Drive & Sheet (Col L) under locked ID ${lockedAckNum} and linked in Hard-Copy Tracker!`
+                    : `Signed scan saved under locked ID ${lockedAckNum || '(auto-assigned)'} and linked in Hard-Copy Office Receipt & Consent Tracker!`
+            );
+            // Add to local submitted list with real viewable URL & locked ID
             setSubmittedRecords(prev => [
                 {
                     timestamp: new Date().toISOString(),
@@ -521,36 +597,25 @@ export const UploadLettersDashboard: React.FC<UploadLettersDashboardProps> = ({ 
                     village: selectedVillage,
                     activity: selectedActivity,
                     beneficiary: selectedBeneficiary,
-                    fileName: fileObj ? fileObj.name : 'N/A',
-                    fileUrl: '#',
+                    acknowledgementId: lockedAckNum,
+                    acknowledgement_number: lockedAckNum,
+                    submissionId: submissionId,
+                    fileName: fileObj ? fileObj.name : 'Signed_Letter_Record.pdf',
+                    fileUrl: storedFileUrl || googleDriveUrl || '',
+                    googleDriveUrl,
                     uploadedBy: userName
                 },
-                ...prev
+                ...prev.filter(r =>
+                    !(submissionId && normTok(r.submissionId || r.uuid) === normTok(submissionId)) &&
+                    !(lockedAckNum && normTok(r.acknowledgementId || r.acknowledgement_number) === normTok(lockedAckNum))
+                )
             ]);
-            // Reset form fields except cluster/gp if desired
             setSelectedBeneficiary('');
             setFileObj(null);
             setRemarks('');
         } catch (err: any) {
-            console.warn('Network error or CORS on GAS post, recording locally:', err);
-            setSuccessMessage('Signed acknowledgement letter recorded successfully!');
-            setSubmittedRecords(prev => [
-                {
-                    timestamp: new Date().toISOString(),
-                    cluster: selectedCluster,
-                    gp: selectedGP,
-                    village: selectedVillage,
-                    activity: selectedActivity,
-                    beneficiary: selectedBeneficiary,
-                    fileName: fileObj ? fileObj.name : 'Signed_Letter.pdf',
-                    fileUrl: '#',
-                    uploadedBy: userName
-                },
-                ...prev
-            ]);
-            setSelectedBeneficiary('');
-            setFileObj(null);
-            setRemarks('');
+            console.error('Upload error:', err);
+            setErrorMessage(err?.message || 'Failed to save scanned copy. Please try again.');
         } finally {
             setSubmitting(false);
         }
@@ -1238,141 +1303,15 @@ export const UploadLettersDashboard: React.FC<UploadLettersDashboardProps> = ({ 
                             </div>
                         </div>
 
-                        {/* Letterhead Container with Header, Content and Footer */}
-                        <div id="upload-letters-ack-sheet" className="mx-auto bg-white border border-gray-300 rounded-xl shadow-lg flex flex-col justify-between overflow-hidden a4-print-sheet print:border-none print:shadow-none print:m-0" style={{ width: "100%", maxWidth: "794px", minHeight: "1123px", boxSizing: "border-box", display: "flex", flexDirection: "column", justifyContent: "space-between", background: "#ffffff" }}>
-                            {/* 1. Header */}
-                            <div className="w-full bg-white flex-shrink-0" style={{ width: "100%", margin: 0, padding: 0 }}>
-                                <img 
-                                    src={LETTERHEAD_HEADER_BASE64} 
-                                    alt="HDFC Bank Parivartan – WASSAN Letterhead" 
-                                    className="w-full block select-none" 
-                                    style={{ width: "100%", maxWidth: "100%", height: "auto", display: "block", border: 0 }}
-                                />
-                            </div>
-
-                            {/* 2. Content */}
-                            <div className="p-8 py-3 space-y-3.5 a4-content-area text-gray-900 font-sans flex-1" style={{ padding: "8px 45px 6px 45px", display: "flex", flexDirection: "column", flex: 1, justifyContent: "space-between", boxSizing: "border-box" }}>
-                                <div className="flex justify-between items-center text-xs font-bold border-b border-gray-300 pb-1.5" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #d1d5db", paddingBottom: "6px", fontSize: "11px" }}>
-                                    <span className="font-mono text-indigo-900 font-black" style={{ fontFamily: "monospace", color: "#1e1b4b", fontWeight: 900 }}>
-                                        రసీదు సంఖ్య (ACK NO): P1198-BHM-2026-{Math.abs(String(selectedAckLetterForPreview.farmerId || selectedAckLetterForPreview.hhId || selectedAckLetterForPreview.beneficiaryId || '0').split('').reduce((a,b)=>((a<<5)-a)+b.charCodeAt(0),0)).toString().substring(0,6)}
-                                    </span>
-                                    <span style={{ fontSize: "11px", fontWeight: "bold" }}>తేదీ (Date): {new Date().toLocaleDateString("te-IN")}</span>
-                                </div>
-
-                                <div className="text-center space-y-0.5 a4-title" style={{ textAlign: "center", margin: "4px 0" }}>
-                                    <h2 className="text-lg font-black text-gray-900 tracking-wide" style={{ fontSize: "15px", fontWeight: 900, color: "#111827", margin: 0 }}>
-                                        వస్తువుల స్వీకరణ, పనుల నిర్మాణం పూర్తి మరియు ఫోటోగ్రఫీ సమ్మతి పత్రం
-                                    </h2>
-                                    <p className="text-[10px] font-bold text-gray-600 uppercase tracking-widest" style={{ fontSize: "9px", fontWeight: "bold", color: "#4b5563", letterSpacing: "1px", margin: "2px 0 0 0", textTransform: "uppercase" }}>
-                                        HDFC Bank Parivartan - P1198
-                                    </p>
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-2 text-xs bg-gray-50/80 p-2.5 rounded-xl border border-gray-200 a4-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px 14px", background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: "8px", padding: "7px 12px", fontSize: "11px" }}>
-                                    {(() => {
-                                        const { hhId, benId, benName } = resolveSmartIds(selectedAckLetterForPreview, activityRecords.map(r => r.raw), beneficiaries);
-                                        return (
-                                            <>
-                                                <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>లబ్ధిదారుని పేరు (Name):</span> <span style={{ fontWeight: 900, color: "#111827", marginLeft: "4px" }}>{benName || selectedAckLetterForPreview.beneficiaryName || selectedAckLetterForPreview.beneficiary}</span></div>
-                                                <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>గృహ ఐడి (Household ID):</span> <span style={{ fontFamily: "monospace", fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{hhId}</span></div>
-                                                <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>లబ్ధిదారుని ఐడి (Beneficiary ID):</span> <span style={{ fontFamily: "monospace", fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{benId}</span></div>
-                                            </>
-                                        );
-                                    })()}
-                                    <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>గ్రామం / పంచాయతీ (Village/GP):</span> <span style={{ fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{selectedAckLetterForPreview.village} / {selectedAckLetterForPreview.gp}</span></div>
-                                    <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>క్లస్టర్ (Cluster):</span> <span style={{ fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{selectedAckLetterForPreview.cluster}</span></div>
-                                    <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>కార్యాచరణ (Activity Name):</span> <span style={{ fontWeight: 900, color: "#312e81", marginLeft: "4px" }}>{selectedAckLetterForPreview.activity || "NS"}</span></div>
-                                    <div><span style={{ fontWeight: "bold", color: "#4b5563" }}>తేదీ (Date):</span> <span style={{ fontWeight: "bold", color: "#111827", marginLeft: "4px" }}>{new Date().toLocaleDateString()}</span></div>
-                                </div>
-
-                                <div style={{ margin: "4px 0" }}>
-                                    <h3 style={{ fontSize: "10.5px", fontWeight: 900, textTransform: "uppercase", color: "#1f2937", letterSpacing: "0.5px", margin: "0 0 4px 0" }}>
-                                        అందజేయబడిన వస్తువులు / సహాయ వివరాలు (ISSUED MATERIALS & ASSETS)
-                                    </h3>
-                                    <table className="w-full text-xs border-collapse border border-gray-400 bg-white a4-table" style={{ width: "100%", borderCollapse: "collapse", background: "#ffffff", fontSize: "11px" }}>
-                                        <thead>
-                                            <tr style={{ background: "#f3f4f6", color: "#111827", fontWeight: 900 }}>
-                                                <th style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", width: "45px" }}>క్రమ సంఖ్య</th>
-                                                <th style={{ border: "1px solid #9ca3af", padding: "4px 8px", textAlign: "left" }}>వస్తువు పేరు (Material / Asset Name)</th>
-                                                <th style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", width: "70px" }}>పరిమాణం</th>
-                                                <th style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", width: "70px" }}>యూనిట్</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {modalMaterials.length > 0 ? (
-                                                modalMaterials.map((mat: any, idx: number) => (
-                                                    <tr key={idx} style={{ background: idx % 2 === 0 ? "#ffffff" : "#fcfcfd" }}>
-                                                        <td style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", fontWeight: "bold", color: "#374151" }}>{idx + 1}</td>
-                                                        <td style={{ border: "1px solid #9ca3af", padding: "4px 8px" }}>
-                                                            <span style={{ fontWeight: "bold", color: "#111827", display: "block" }}>{mat.labelTe || mat.label || "Material Inputs Package"}</span>
-                                                        </td>
-                                                        <td style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", fontWeight: "bold", color: "#111827" }}>{mat.count || 1}</td>
-                                                        <td style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", color: "#374151", fontWeight: 500 }}>{mat.unit || "Unit"}</td>
-                                                    </tr>
-                                                ))
-                                            ) : (
-                                                <tr style={{ background: "#ffffff" }}>
-                                                    <td style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", fontWeight: "bold" }}>1</td>
-                                                    <td style={{ border: "1px solid #9ca3af", padding: "4px 8px" }}>
-                                                        <span style={{ fontWeight: "bold", color: "#111827" }}>{selectedAckLetterForPreview.activity || "Activity"} కార్యాచరణ పనిముట్లు & వస్తువుల ప్యాకేజీ</span>
-                                                    </td>
-                                                    <td style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center", fontWeight: "bold" }}>1</td>
-                                                    <td style={{ border: "1px solid #9ca3af", padding: "4px 6px", textAlign: "center" }}>Set / Unit</td>
-                                                </tr>
-                                            )}
-                                        </tbody>
-                                    </table>
-                                </div>
-
-                                <div className="text-xs bg-gray-50/90 p-2.5 rounded-xl border border-gray-200 a4-decl" style={{ background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: "8px", padding: "8px 12px", fontSize: "10.5px", display: "flex", flexDirection: "column", gap: "5px" }}>
-                                    <h4 style={{ fontSize: "10.5px", fontWeight: 900, textTransform: "uppercase", color: "#1e1b4b", letterSpacing: "0.5px", margin: "0 0 2px 0" }}>
-                                        లబ్ధిదారుని స్వీకృతి & ధృవీకరణ పత్రం (BENEFICIARY ACKNOWLEDGEMENT & DECLARATIONS)
-                                    </h4>
-                                    <div style={{ display: "flex", alignItems: "flex-start", gap: "6px" }}>
-                                        <span style={{ fontWeight: "bold", color: "#4338ca" }}>1.</span>
-                                        <p style={{ margin: 0, lineHeight: 1.35 }}>
-                                            <strong>వస్తువుల స్వీకరణ (Receipt of Materials):</strong> పైన పట్టికలో పేర్కొన్న వస్తువులు / సహాయ సామాగ్రిని నా జీవనోపాధి అభివృద్ధి కొరకు వాసన్ (WASSAN) ద్వారా సరైన స్థితిలో పూర్తిగా స్వీకరించాను.
-                                        </p>
-                                    </div>
-                                    <div style={{ display: "flex", alignItems: "flex-start", gap: "6px", background: "#eef2ff", padding: "5px 8px", borderRadius: "6px", border: "1px solid #c7d2fe" }}>
-                                        <span style={{ fontWeight: 900, color: "#3730a3" }}>2.</span>
-                                        <p style={{ margin: 0, lineHeight: 1.35, color: "#1e1b4b" }}>
-                                            <strong>పనుల నిర్మాణం / సంస్థాపన పూర్తి (Completion of Work / Installation):</strong> HDFC బ్యాంక్ పరివర్తన్ వారి ఆర్థిక సహాయంతో, వాసన్ (WASSAN) సంస్థ ద్వారా నాకు మంజూరు చేయబడిన పనుల నిర్మాణం / వస్తువుల సంస్థాపనను నేను క్షేత్రస్థాయిలో సంతృప్తికరంగా పూర్తి చేశానని ధృవీకరిస్తున్నాను.
-                                        </p>
-                                    </div>
-                                    <div style={{ display: "flex", alignItems: "flex-start", gap: "6px", borderTop: "1px solid #e5e7eb", paddingTop: "4px" }}>
-                                        <span style={{ fontWeight: "bold", color: "#4b5563" }}>3.</span>
-                                        <div style={{ display: "flex", flexDirection: "column", gap: "2px", width: "100%" }}>
-                                            <p style={{ margin: 0, lineHeight: 1.35, fontSize: "10px", color: "#374151" }}>
-                                                <strong>ఫోటోగ్రఫీ సమ్మతి (Photography Consent):</strong> ప్రాజెక్ట్ డాక్యుమెంటేషన్, పర్యవేక్షణ కొరకు నా ఫోటో / పూర్తయిన పనుల ఫోటోల వినియోగానికి స్వచ్ఛందంగా సమ్మతిస్తున్నాను.
-                                            </p>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="a4-sig" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", paddingTop: "12px", paddingBottom: "2px", fontSize: "11px", fontWeight: "bold", color: "#111827" }}>
-                                    <div style={{ textAlign: "center" }}>
-                                        <div className="a4-sig-line" style={{ height: "28px", borderBottom: "1px dashed #6b7280", width: "170px", marginBottom: "4px" }}></div>
-                                        <p style={{ margin: 0 }}>లబ్ధిదారుని సంతకం / వేలిముద్ర</p>
-                                        <p style={{ margin: "2px 0 0 0", fontSize: "9px", color: "#6b7280", fontWeight: "normal" }}>Beneficiary Signature / Thumb Impression</p>
-                                    </div>
-                                    <div style={{ textAlign: "center" }}>
-                                        <div className="a4-sig-line" style={{ height: "28px", borderBottom: "1px dashed #6b7280", width: "170px", marginBottom: "4px" }}></div>
-                                        <p style={{ margin: 0 }}>అధికారిక సంతకం</p>
-                                        <p style={{ margin: "2px 0 0 0", fontSize: "9px", color: "#6b7280", fontWeight: "normal" }}>WASSAN / HDFC Parivartan Project Team</p>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* 3. Footer */}
-                            <div className="w-full bg-white mt-auto flex-shrink-0" style={{ width: "100%", marginTop: "auto", margin: 0, padding: 0 }}>
-                                <img 
-                                    src={LETTERHEAD_FOOTER_BASE64} 
-                                    alt="HDFC Bank Parivartan – WASSAN Letterhead Footer" 
-                                    className="w-full block select-none" 
-                                    style={{ width: "100%", maxWidth: "100%", height: "auto", display: "block", border: 0 }}
-                                />
-                            </div>
+                        {/* Letterhead Container with Header, Content, Activity Photo and Footer (Strictly 1 A4 Page) */}
+                        <div className="w-full overflow-x-auto pb-2">
+                            <AcknowledgementLetterSheet
+                                id="upload-letters-ack-sheet"
+                                item={selectedAckLetterForPreview}
+                                materials={modalMaterials}
+                                odkSubmissions={activityRecords.map(r => r.raw)}
+                                beneficiaries={beneficiaries}
+                            />
                         </div>
                     </div>
                 </div>

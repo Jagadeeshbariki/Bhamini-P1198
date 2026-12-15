@@ -1,0 +1,23 @@
+[
+  {
+    "id": "ack_cgh9x1mar",
+    "acknowledgement_number": "P1198-BHM-2026-199231",
+    "activity_status_UUID": "uuid:fa6618f1-f65d-42f9-87ae-6b52ab0a8b48",
+    "beneficiary_id": "1170209051775",
+    "activity_name": "NS",
+    "beneficiary_name": "Kudanginarasamma",
+    "cluster": "cluster_1",
+    "gp": "Ghanasara",
+    "village": "Relliguda",
+    "generation_status": "GENERATED",
+    "pdf_storage_path": "/acknowledgements/P1198-BHM-2026-199231.pdf",
+    "pdf_version": 1,
+    "hard_copy_status": "PENDING",
+    "received_date": null,
+    "received_by": null,
+    "photography_consent": "NOT_RECORDED",
+    "remarks": "Signed Letter Uploaded",
+    "created_at": "11/25/2026 22:01:49",
+    "updated_at": "11/25/2026 22:01:49"
+  }
+]
